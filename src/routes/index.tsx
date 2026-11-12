@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { Phone, PhoneOff, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, X, Users, Grid3x3, Plus, Trash2, ShieldCheck } from "lucide-react";
+import { Phone, PhoneOff, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, X, Plus, Trash2, ShieldCheck } from "lucide-react";
 import { canDisableAutoAnswer, canEnableSupervisor, parsePresence, DND_ON_CODE, DND_OFF_CODE, type Presence } from "@/lib/softphone";
 
 export const Route = createFileRoute("/")({
@@ -44,6 +44,8 @@ function Softphone() {
   const [peer, setPeer] = useState("");
   const [volume, setVolume] = useState(80);
   const [muted, setMuted] = useState(false);
+  const [micVol, setMicVol] = useState(100);
+  const gainRef = useRef<GainNode | null>(null);
   const [dnd, setDnd] = useState(false);
   const [autoAnswer, setAutoAnswer] = useState(true);
   const [pinOpen, setPinOpen] = useState(false);
@@ -149,12 +151,28 @@ function Softphone() {
   function attach(pc: RTCPeerConnection) {
     pc.addEventListener("track", (ev) => { if (audioRef.current) { audioRef.current.srcObject = ev.streams[0] ?? null; audioRef.current.play().catch(() => {}); } });
   }
-  function answer() { sessRef.current?.answer({ mediaConstraints: { audio: true, video: false } }); }
+  useEffect(() => { if (gainRef.current) gainRef.current.gain.value = micVol / 100; }, [micVol]);
+  async function micStream(): Promise<MediaStream> {
+    const raw = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    try {
+      const ctx = new AudioContext();
+      const gain = ctx.createGain(); gain.gain.value = micVol / 100; gainRef.current = gain;
+      const dest = ctx.createMediaStreamDestination();
+      ctx.createMediaStreamSource(raw).connect(gain).connect(dest);
+      return dest.stream;
+    } catch { return raw; }
+  }
+  async function answer() {
+    const s = sessRef.current; if (!s) return;
+    try { s.answer({ mediaStream: await micStream() }); } catch { s.answer({ mediaConstraints: { audio: true, video: false } }); }
+  }
   function call(target = number) {
     if (!uaRef.current || !target) return;
-    const s = uaRef.current.call(`sip:${target}@${cfg.domain}`, { mediaConstraints: { audio: true, video: false } });
-    bind(s); setPeer(target); setCallState("calling");
-    return s;
+    setPeer(target); setCallState("calling");
+    micStream().catch(() => undefined).then((ms) => {
+      const s = uaRef.current.call(`sip:${target}@${cfg.domain}`, ms ? { mediaStream: ms } : { mediaConstraints: { audio: true, video: false } });
+      bind(s);
+    });
   }
   function hangup() { sessRef.current?.terminate(); }
   function toggleMute() {
@@ -190,7 +208,8 @@ function Softphone() {
   return (
     <main className="flex min-h-screen items-center justify-center bg-background p-4">
       <audio ref={audioRef} autoPlay />
-      <div className="w-full max-w-sm rounded-[2rem] border border-border bg-card p-6 shadow-[var(--shadow-phone)]">
+      <div className={supervisor ? "flex w-full max-w-6xl flex-col gap-4 lg:flex-row lg:items-stretch" : "contents"}>
+      <div className="w-full max-w-sm shrink-0 rounded-[2rem] border border-border bg-card p-6 shadow-[var(--shadow-phone)]">
         <header className="flex items-center justify-between">
           <div>
             <p className="font-display text-lg font-semibold text-foreground">{cfg.user || cfg.login || "Sem conta"}</p>
@@ -202,22 +221,6 @@ function Softphone() {
           <button aria-label="Configurações" onClick={() => setShowCfg(true)} className="rounded-full p-2 text-muted-foreground hover:bg-secondary hover:text-foreground"><Settings size={20} /></button>
         </header>
 
-        {supervisor && (
-          <div className="mt-4 grid grid-cols-2 gap-1 rounded-xl bg-secondary p-1 text-sm">
-            <button onClick={() => setTab("dial")} className={`flex items-center justify-center gap-2 rounded-lg py-1.5 ${tab === "dial" ? "bg-card text-foreground shadow" : "text-muted-foreground"}`}><Grid3x3 size={15} />Teclado</button>
-            <button onClick={() => setTab("ops")} className={`flex items-center justify-center gap-2 rounded-lg py-1.5 ${tab === "ops" ? "bg-card text-foreground shadow" : "text-muted-foreground"}`}>
-              <Users size={15} />Operadores
-              {alertCount > 0 && <span className="rounded-full bg-destructive px-1.5 text-[10px] font-semibold text-destructive-foreground">{alertCount}</span>}
-            </button>
-          </div>
-        )}
-
-        {tab === "ops" && supervisor ? (
-          <OpsPanel contacts={contacts} pres={pres} filter={filter} setFilter={setFilter} counts={counts}
-            onCall={(ext) => { if (reg === "registered" && callState === "idle") { call(ext); setTab("dial"); } }}
-            onAdd={() => setNewC({ id: crypto.randomUUID(), name: "", ext: "", blf: true })}
-            onRemove={(id) => saveContacts(contacts.filter((c) => c.id !== id))} registered={reg === "registered"} />
-        ) : (<>
         <div className="mt-4 grid grid-cols-2 gap-2">
           <Toggle on={dnd} onClick={toggleDnd} icon={<Moon size={16} />} label="DND" tone="destructive" />
           <Toggle on={autoAnswer} onClick={toggleAuto} icon={<Zap size={16} />} label="Atend. auto" tone="primary" />
@@ -262,12 +265,23 @@ function Softphone() {
         </div>
 
         <div className="mt-6 flex items-center gap-3 text-muted-foreground">
-          <Volume2 size={18} />
+          <Volume2 size={18} aria-label="Alto-falante" />
           <input type="range" min={0} max={100} value={volume} onChange={(e) => setVolume(+e.target.value)} className="w-full accent-[var(--primary)]" aria-label="Volume" />
           <span className="w-8 text-right text-xs">{volume}</span>
         </div>
-        </>)}
+        <div className="mt-3 flex items-center gap-3 text-muted-foreground">
+          <Mic size={18} />
+          <input type="range" min={0} max={200} value={micVol} onChange={(e) => setMicVol(+e.target.value)} className="w-full accent-[var(--primary)]" aria-label="Volume do microfone" />
+          <span className="w-8 text-right text-xs">{micVol}</span>
+        </div>
         {log && reg === "failed" && <p className="mt-3 text-center text-xs text-destructive">{log}</p>}
+      </div>
+      {supervisor && (
+        <OpsPanel contacts={contacts} pres={pres} filter={filter} setFilter={setFilter} counts={counts}
+          onCall={(ext) => { if (reg === "registered" && callState === "idle") call(ext); }}
+          onAdd={() => setNewC({ id: crypto.randomUUID(), name: "", ext: "", blf: true })}
+          onRemove={(id) => saveContacts(contacts.filter((c) => c.id !== id))} registered={reg === "registered"} />
+      )}
       </div>
 
       {showCfg && (
@@ -366,6 +380,7 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
   );
 }
 
+function initials(n: string) { return n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?"; }
 function OpsPanel({ contacts, pres, filter, setFilter, counts, onCall, onAdd, onRemove, registered }: {
   contacts: Contact[]; pres: Record<string, Presence>; filter: "all" | "alert"; setFilter: (f: "all" | "alert") => void;
   counts: Record<Presence, number>; onCall: (ext: string) => void; onAdd: () => void; onRemove: (id: string) => void; registered: boolean;
@@ -374,42 +389,54 @@ function OpsPanel({ contacts, pres, filter, setFilter, counts, onCall, onAdd, on
   const list = contacts
     .filter((c) => filter === "all" || ["dnd", "busy", "ringing"].includes(pres[c.ext] || ""))
     .sort((a, b) => order.indexOf(pres[a.ext] || "unknown") - order.indexOf(pres[b.ext] || "unknown"));
+  const p = (c: Contact): Presence => (c.blf ? pres[c.ext] || "unknown" : "unknown");
+  const dndList = list.filter((c) => p(c) === "dnd");
+  const rest = list.filter((c) => p(c) !== "dnd");
+  const ticker: [Presence, number, string][] = [["idle", counts.idle, "Livre"], ["busy", counts.busy + counts.ringing, "Ocupado"], ["dnd", counts.dnd, "DND"], ["offline", counts.offline, "Offline"]];
+  const card = (c: Contact) => {
+    const st = p(c);
+    const tone = st === "idle" ? "text-success" : st === "dnd" || st === "busy" ? "text-destructive" : st === "ringing" ? "text-warning" : "text-muted-foreground";
+    return (
+      <li key={c.id} className={`group relative rounded-2xl border bg-secondary/40 p-3 transition hover:bg-secondary ${st === "dnd" ? "border-destructive/70" : "border-border"}`}>
+        {st === "dnd" && <span className="absolute right-3 top-0 rounded-b-md bg-destructive px-1.5 pb-1 pt-0.5 text-destructive-foreground"><span className="block h-2.5 w-2.5 rounded-full border-2 border-destructive-foreground" /></span>}
+        <button onClick={() => onCall(c.ext)} className="flex w-full items-center gap-3 text-left">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent font-display text-sm text-foreground">{initials(c.name)}</span>
+          <span className="min-w-0">
+            <span className="block truncate text-sm font-medium text-foreground">{c.name} ({c.ext})</span>
+            <span className="block text-xs text-muted-foreground">{c.blf ? PRES[st].label : "Sem presença"}</span>
+          </span>
+        </button>
+        <p className={`mt-3 flex items-center gap-1.5 text-sm ${tone}`}><span className={`h-2.5 w-2.5 rounded-full ${PRES[st].dot}`} />{st === "dnd" ? "Não perturbe (DND)" : PRES[st].label}</p>
+        <button aria-label="Remover" onClick={() => onRemove(c.id)} className="absolute bottom-2 right-2 rounded-full p-1.5 text-muted-foreground opacity-0 hover:text-destructive group-hover:opacity-100"><Trash2 size={14} /></button>
+      </li>
+    );
+  };
   return (
-    <div className="mt-4">
-      <div className="grid grid-cols-4 gap-1 text-center text-[11px]">
-        {(["idle", "busy", "dnd", "offline"] as Presence[]).map((k) => (
-          <div key={k} className="rounded-lg bg-secondary py-1.5">
-            <p className="flex items-center justify-center gap-1 font-display text-base text-foreground"><span className={`h-2 w-2 rounded-full ${PRES[k].dot}`} />{counts[k] + (k === "busy" ? counts.ringing : 0)}</p>
-            <p className="text-muted-foreground">{PRES[k].label}</p>
-          </div>
-        ))}
-      </div>
-      <div className="mt-3 flex items-center justify-between text-xs">
-        <div className="flex gap-1">
+    <section className="flex min-h-[32rem] w-full flex-1 flex-col rounded-[2rem] border border-border bg-card p-6 shadow-[var(--shadow-phone)]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 font-display text-lg font-semibold text-foreground">
+          Monitoramento de operadores
+          <span className="rounded-md border border-success/40 bg-success/10 px-2 py-0.5 text-xs font-normal text-success">Ativo</span>
+        </h2>
+        <div className="flex gap-1 text-xs">
           {(["all", "alert"] as const).map((f) => (
             <button key={f} onClick={() => setFilter(f)} className={`rounded-lg px-2 py-1 ${filter === f ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-secondary"}`}>{f === "all" ? "Todos" : "Ocupados / DND"}</button>
           ))}
+          <button onClick={onAdd} className="flex items-center gap-1 rounded-lg px-2 py-1 text-primary hover:bg-primary/10"><Plus size={14} />Contato</button>
         </div>
-        <button onClick={onAdd} className="flex items-center gap-1 rounded-lg px-2 py-1 text-primary hover:bg-primary/10"><Plus size={14} />Contato</button>
       </div>
-      {!registered && <p className="mt-2 text-center text-xs text-muted-foreground">Registre o ramal para ver os status.</p>}
-      <ul className="mt-2 max-h-[26rem] space-y-2 overflow-y-auto pr-1">
-        {list.length === 0 && <li className="py-10 text-center text-sm text-muted-foreground">Nenhum contato. Adicione os ramais dos operadores.</li>}
-        {list.map((c) => {
-          const p = c.blf ? pres[c.ext] || "unknown" : "unknown";
-          return (
-            <li key={c.id} className={`group flex items-center gap-3 rounded-2xl border px-3 py-2.5 ${PRES[p].card}`}>
-              <span className={`h-3 w-3 shrink-0 rounded-full ${PRES[p].dot}`} />
-              <button onClick={() => onCall(c.ext)} className="min-w-0 flex-1 text-left">
-                <p className="truncate text-sm font-medium text-foreground">{c.name}</p>
-                <p className="text-xs text-muted-foreground">{c.ext} · {c.blf ? PRES[p].label : "Sem presença"}</p>
-              </button>
-              <button aria-label="Ligar" onClick={() => onCall(c.ext)} className="rounded-full p-2 text-success hover:bg-success/10"><Phone size={16} /></button>
-              <button aria-label="Remover" onClick={() => onRemove(c.id)} className="rounded-full p-2 text-muted-foreground opacity-0 hover:text-destructive group-hover:opacity-100"><Trash2 size={14} /></button>
-            </li>
-          );
-        })}
-      </ul>
-    </div>
+      <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-1 rounded-xl border border-border bg-secondary/40 px-4 py-2 text-sm">
+        <span className="text-muted-foreground">Ticker</span>
+        {ticker.map(([k, n, l]) => (
+          <span key={k} className={`flex items-center gap-1.5 ${k === "idle" ? "text-success" : k === "offline" ? "text-muted-foreground" : "text-destructive"}`}><span className={`h-2.5 w-2.5 rounded-full ${PRES[k].dot}`} />{l}: {n}</span>
+        ))}
+      </div>
+      {!registered && <p className="mt-3 text-xs text-muted-foreground">Registre o ramal para ver os status em tempo real.</p>}
+      <div className="mt-4 flex-1 overflow-y-auto pr-1 lg:max-h-[34rem]">
+        {list.length === 0 && <p className="py-16 text-center text-sm text-muted-foreground">Nenhum contato. Clique em "Contato" para adicionar os ramais dos operadores.</p>}
+        {dndList.length > 0 && <ul className="mb-3 grid gap-3 rounded-2xl border border-destructive/50 bg-destructive/5 p-2 sm:grid-cols-2">{dndList.map(card)}</ul>}
+        <ul className="grid gap-3 sm:grid-cols-2">{rest.map(card)}</ul>
+      </div>
+    </section>
   );
 }
