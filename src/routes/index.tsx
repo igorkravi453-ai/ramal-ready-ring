@@ -18,6 +18,7 @@ export const Route = createFileRoute("/")({
 });
 
 type Cfg = { user: string; domain: string; login: string; password: string; ws: string };
+function wsUrl(c: Cfg) { return c.ws || `wss://${c.domain}:8089/ws`; }
 const EMPTY: Cfg = { user: "", domain: "", login: "", password: "", ws: "" };
 const KEYS: [string, string][] = [
   ["1", ""], ["2", "ABC"], ["3", "DEF"], ["4", "GHI"], ["5", "JKL"], ["6", "MNO"],
@@ -60,11 +61,11 @@ function Softphone() {
 
   async function connect(c: Cfg) {
     uaRef.current?.stop();
-    if (!c.ws || !c.domain || !c.login) return;
+    if (!c.domain || !c.login) return;
     const JsSIP = (await import("jssip")).default;
     setReg("connecting");
     try {
-      const socket = new JsSIP.WebSocketInterface(c.ws);
+      const socket = new JsSIP.WebSocketInterface(wsUrl(c));
       const ua = new JsSIP.UA({
         sockets: [socket],
         uri: `sip:${c.user || c.login}@${c.domain}`,
@@ -207,8 +208,8 @@ function Softphone() {
       {showCfg && (
         <Modal title="Conta SIP" onClose={() => setShowCfg(false)}>
           {([
-            ["user", "Usuário (ramal)", "1001"], ["domain", "Domínio / IP do Issabel", "192.168.0.10"],
-            ["login", "Login", "1001"], ["password", "Senha", ""], ["ws", "WebSocket (WSS)", "wss://192.168.0.10:8089/ws"],
+            ["domain", "Servidor SIP / Domínio", "192.168.200.11"], ["user", "Usuário", "2102"],
+            ["login", "Login", "2102"], ["password", "Senha", ""],
           ] as [keyof Cfg, string, string][]).map(([k, l, ph]) => (
             <label key={k} className="block text-xs text-muted-foreground">{l}
               <input type={k === "password" ? "password" : "text"} value={cfg[k]} placeholder={ph}
@@ -216,6 +217,14 @@ function Softphone() {
                 className="mt-1 w-full rounded-xl border border-input bg-secondary px-3 py-2 text-sm text-foreground outline-none focus:border-primary" />
             </label>
           ))}
+          <details className="text-xs text-muted-foreground">
+            <summary className="cursor-pointer">Avançado</summary>
+            <label className="mt-2 block">WebSocket (vazio = automático)
+              <input value={cfg.ws} placeholder={cfg.domain ? wsUrl({ ...cfg, ws: "" }) : "wss://IP:8089/ws"}
+                onChange={(e) => setCfg({ ...cfg, ws: e.target.value })}
+                className="mt-1 w-full rounded-xl border border-input bg-secondary px-3 py-2 text-sm text-foreground outline-none focus:border-primary" />
+            </label>
+          </details>
           <button onClick={save} className="w-full rounded-xl bg-primary py-2.5 font-medium text-primary-foreground">Salvar e registrar</button>
         </Modal>
       )}

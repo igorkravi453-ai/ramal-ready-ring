@@ -28,3 +28,4 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+- Desktop build lives in src-tauri/ (Tauri v2); native SIP engine is exposed as Tauri commands so the React UI stays shared with the web version.
