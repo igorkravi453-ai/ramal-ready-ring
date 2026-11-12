@@ -53,7 +53,6 @@ function Softphone() {
   const [pinErr, setPinErr] = useState(false);
   const [log, setLog] = useState("");
   const [supervisor, setSupervisor] = useState(false);
-  const [tab, setTab] = useState<"dial" | "ops">("dial");
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [pres, setPres] = useState<Record<string, Presence>>({});
   const [supPin, setSupPin] = useState<null | string>(null);
@@ -102,7 +101,7 @@ function Softphone() {
     if (supPin !== null && canEnableSupervisor(supPin)) { setSupervisor(true); localStorage.setItem("supervisor", "1"); setSupPin(null); }
     else setSupErr(true);
   }
-  function disableSup() { setSupervisor(false); setTab("dial"); localStorage.setItem("supervisor", "0"); }
+  function disableSup() { setSupervisor(false); localStorage.setItem("supervisor", "0"); }
 
   useEffect(() => { if (audioRef.current) audioRef.current.volume = volume / 100; }, [volume]);
 
@@ -202,7 +201,6 @@ function Softphone() {
   const statusTxt = { off: "Desconectado", connecting: "Conectando…", registered: "Registrado", failed: "Falha" }[reg];
   const counts = { idle: 0, ringing: 0, busy: 0, dnd: 0, offline: 0, unknown: 0 } as Record<Presence, number>;
   contacts.filter((c) => c.blf).forEach((c) => { counts[pres[c.ext] || "unknown"]++; });
-  const alertCount = counts.dnd;
   const dot = { off: "bg-muted-foreground", connecting: "bg-warning", registered: "bg-success", failed: "bg-destructive" }[reg];
 
   return (
