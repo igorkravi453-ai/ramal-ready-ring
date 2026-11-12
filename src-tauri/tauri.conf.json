@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Softphone",
+  "version": "0.1.0",
+  "identifier": "com.empresa.softphone",
+  "build": { "frontendDist": "../dist/client", "devUrl": "http://localhost:8080", "beforeBuildCommand": "bun run build", "beforeDevCommand": "bun run dev" },
+  "app": { "windows": [{ "title": "Softphone", "width": 380, "height": 720, "resizable": false }] },
+  "bundle": { "active": true, "targets": ["nsis", "msi"] }
+}
