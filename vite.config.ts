@@ -14,5 +14,7 @@ export default defineConfig({
     // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
     // nitro/vite builds from this
     server: { entry: "server" },
+    // Desktop (Tauri) build: emit a static SPA shell instead of relying on the Worker.
+    ...(process.env.TAURI_BUILD === "1" ? { spa: { enabled: true } } : {}),
   },
 });
