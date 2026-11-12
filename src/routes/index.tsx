@@ -101,7 +101,7 @@ function Softphone() {
     s.on("ended", end); s.on("failed", end);
   }
   function attach(pc: RTCPeerConnection) {
-    pc.addEventListener("track", (ev) => { if (audioRef.current) { audioRef.current.srcObject = ev.streams[0]; audioRef.current.play().catch(() => {}); } });
+    pc.addEventListener("track", (ev) => { if (audioRef.current) { audioRef.current.srcObject = ev.streams[0] ?? null; audioRef.current.play().catch(() => {}); } });
   }
   function answer() { sessRef.current?.answer({ mediaConstraints: { audio: true, video: false } }); }
   function call(target = number) {
