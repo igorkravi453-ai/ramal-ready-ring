@@ -1,6 +1,10 @@
-// Copies the SPA shell to index.html so Tauri can load the app offline from dist/client.
-import { copyFileSync, existsSync } from "node:fs";
-const shell = "dist/client/_shell.html";
-if (!existsSync(shell)) throw new Error("Rode o build com TAURI_BUILD=1 primeiro");
-copyFileSync(shell, "dist/client/index.html");
+// Deixa o app estático em .output/public/index.html para o Tauri (o build pode sair em dist/client ou .output/public).
+import { copyFileSync, cpSync, existsSync, mkdirSync } from "node:fs";
+const out = ".output/public";
+if (!existsSync(`${out}/_shell.html`) && existsSync("dist/client/_shell.html")) {
+  mkdirSync(out, { recursive: true });
+  cpSync("dist/client", out, { recursive: true });
+}
+if (!existsSync(`${out}/_shell.html`)) throw new Error("Rode o build com TAURI_BUILD=1 primeiro");
+copyFileSync(`${out}/_shell.html`, `${out}/index.html`);
 console.log("index.html pronto para o Tauri");

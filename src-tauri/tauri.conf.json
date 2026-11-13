@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "identifier": "com.empresa.softphone",
   "build": {
-    "frontendDist": "../dist/client",
+    "frontendDist": "../.output/public",
     "devUrl": "http://localhost:8080",
     "beforeBuildCommand": "bun run build:desktop",
     "beforeDevCommand": "bun run dev"
@@ -12,10 +12,11 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "Softphone",
         "width": 400,
         "height": 820,
-        "minWidth": 380,
+        "minWidth": 400,
         "minHeight": 700,
         "resizable": true
       }

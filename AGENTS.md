@@ -28,5 +28,5 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
-- Desktop build lives in src-tauri/ (Tauri v2); native SIP engine is exposed as Tauri commands so the React UI stays shared with the web version.
+- Desktop build lives in src-tauri/ (Tauri v2); the native SIP engine (src-tauri/src/sip.rs UDP 5060 + media.rs RTP G.711) is exposed as Tauri commands/events and the React UI switches to it via src/lib/native-sip.ts when running in Tauri, so the UI stays shared with the web (WebRTC) version.
 - Desktop build: `TAURI_BUILD=1` switches TanStack Start to SPA mode and `scripts/tauri-prepare.mjs` copies `_shell.html` to `index.html`; the web build stays SSR. Why: Tauri needs static files, the web host needs the Worker.

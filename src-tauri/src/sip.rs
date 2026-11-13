@@ -1,0 +1,609 @@
+// Motor SIP nativo sobre UDP (porta 5060), no mesmo estilo do MicroSIP.
+// REGISTER com Digest, chamadas (INVITE/ACK/BYE/CANCEL), BLF via SUBSCRIBE dialog e DND por código.
+use crate::media::{Media, MediaCtl};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub type Emit = Box<dyn Fn(&str, Value) + Send + Sync>;
+
+pub struct Config {
+    pub server: String,
+    pub user: String,
+    pub login: String,
+    pub password: String,
+}
+
+// ---------- Mensagens ----------
+#[derive(Clone, Debug)]
+pub struct Msg {
+    pub start: String,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+}
+
+fn canon(n: &str) -> String {
+    let l = n.trim().to_ascii_lowercase();
+    match l.as_str() {
+        "i" => "call-id", "f" => "from", "t" => "to", "v" => "via", "m" => "contact",
+        "l" => "content-length", "c" => "content-type", "o" => "event", "k" => "supported",
+        _ => return l,
+    }.to_string()
+}
+
+impl Msg {
+    pub fn parse(raw: &str) -> Option<Msg> {
+        let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((raw, ""));
+        let mut lines = head.split("\r\n");
+        let start = lines.next()?.trim().to_string();
+        if start.is_empty() { return None; }
+        let mut headers: Vec<(String, String)> = Vec::new();
+        for l in lines {
+            if (l.starts_with(' ') || l.starts_with('\t')) && !headers.is_empty() {
+                headers.last_mut().unwrap().1.push_str(l.trim());
+                continue;
+            }
+            if let Some((k, v)) = l.split_once(':') { headers.push((canon(k), v.trim().to_string())); }
+        }
+        Some(Msg { start, headers, body: body.to_string() })
+    }
+    pub fn h(&self, n: &str) -> Option<&str> {
+        let n = canon(n);
+        self.headers.iter().find(|(k, _)| *k == n).map(|(_, v)| v.as_str())
+    }
+    pub fn all(&self, n: &str) -> Vec<&str> {
+        let n = canon(n);
+        self.headers.iter().filter(|(k, _)| *k == n).map(|(_, v)| v.as_str()).collect()
+    }
+    pub fn is_response(&self) -> bool { self.start.starts_with("SIP/2.0") }
+    pub fn status(&self) -> u16 { self.start.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0) }
+    pub fn method(&self) -> &str { self.start.split_whitespace().next().unwrap_or("") }
+    pub fn cseq(&self) -> (u32, String) {
+        let v = self.h("cseq").unwrap_or("");
+        let mut it = v.split_whitespace();
+        (it.next().and_then(|n| n.parse().ok()).unwrap_or(0), it.next().unwrap_or("").to_string())
+    }
+    pub fn call_id(&self) -> String { self.h("call-id").unwrap_or("").to_string() }
+}
+
+pub fn uri_of(h: &str) -> String {
+    if let (Some(a), Some(b)) = (h.find('<'), h.find('>')) { return h[a + 1..b].to_string(); }
+    h.split(';').next().unwrap_or("").trim().to_string()
+}
+pub fn tag_of(h: &str) -> Option<String> {
+    let after = if let Some(b) = h.find('>') { &h[b..] } else { h };
+    after.split(';').find_map(|p| p.trim().strip_prefix("tag=").map(|t| t.to_string()))
+}
+pub fn user_of(uri: &str) -> String {
+    let u = uri.trim_start_matches("sips:").trim_start_matches("sip:");
+    u.split('@').next().unwrap_or(u).to_string()
+}
+fn rand_hex(n: usize) -> String { (0..n).map(|_| format!("{:x}", rand::random::<u8>() & 0xf)).collect() }
+
+// ---------- Digest ----------
+fn auth_param(h: &str, k: &str) -> Option<String> {
+    let lower = h.to_ascii_lowercase();
+    let key = format!("{}=", k);
+    let mut idx = 0;
+    while let Some(p) = lower[idx..].find(&key) {
+        let at = idx + p;
+        let ok = at == 0 || matches!(lower.as_bytes()[at - 1], b' ' | b',' | b'\t');
+        let rest = &h[at + key.len()..];
+        if ok {
+            return Some(if let Some(r) = rest.strip_prefix('"') { r.split('"').next().unwrap_or("").to_string() } else { rest.split(',').next().unwrap_or("").trim().to_string() });
+        }
+        idx = at + key.len();
+    }
+    None
+}
+pub fn digest(chal: &str, method: &str, uri: &str, login: &str, pass: &str) -> String {
+    let md5 = |s: String| format!("{:x}", md5::compute(s));
+    let realm = auth_param(chal, "realm").unwrap_or_default();
+    let nonce = auth_param(chal, "nonce").unwrap_or_default();
+    let opaque = auth_param(chal, "opaque");
+    let qop = auth_param(chal, "qop").filter(|q| q.split(',').any(|x| x.trim() == "auth"));
+    let ha1 = md5(format!("{login}:{realm}:{pass}"));
+    let ha2 = md5(format!("{method}:{uri}"));
+    let mut out = format!("Digest username=\"{login}\", realm=\"{realm}\", nonce=\"{nonce}\", uri=\"{uri}\", algorithm=MD5");
+    if qop.is_some() {
+        let cnonce = rand_hex(16);
+        let resp = md5(format!("{ha1}:{nonce}:00000001:{cnonce}:auth:{ha2}"));
+        out += &format!(", response=\"{resp}\", qop=auth, nc=00000001, cnonce=\"{cnonce}\"");
+    } else {
+        out += &format!(", response=\"{}\"", md5(format!("{ha1}:{nonce}:{ha2}")));
+    }
+    if let Some(o) = opaque { out += &format!(", opaque=\"{o}\""); }
+    out
+}
+
+// ---------- SDP ----------
+pub fn sdp(ip: &str, port: u16, pts: &[u8]) -> String {
+    let id = rand::random::<u32>() / 2;
+    let list: Vec<String> = pts.iter().map(|p| p.to_string()).collect();
+    let mut s = format!("v=0\r\no=- {id} {id} IN IP4 {ip}\r\ns=Softphone\r\nc=IN IP4 {ip}\r\nt=0 0\r\nm=audio {port} RTP/AVP {} 101\r\n", list.join(" "));
+    for p in pts { s += &format!("a=rtpmap:{p} {}/8000\r\n", if *p == 8 { "PCMA" } else { "PCMU" }); }
+    s += "a=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-16\r\na=ptime:20\r\na=sendrecv\r\n";
+    s
+}
+/// Retorna (endereço RTP remoto, payload G.711 escolhido).
+pub fn parse_sdp(body: &str) -> Option<(SocketAddr, u8)> {
+    let mut ip = None; let mut port = None; let mut pt = None;
+    for l in body.lines() {
+        let l = l.trim();
+        if let Some(c) = l.strip_prefix("c=IN IP4 ") { ip = Some(c.trim().to_string()); }
+        if let Some(m) = l.strip_prefix("m=audio ") {
+            let mut it = m.split_whitespace();
+            port = it.next().and_then(|p| p.parse::<u16>().ok());
+            pt = it.skip(1).filter_map(|p| p.parse::<u8>().ok()).find(|p| *p == 0 || *p == 8);
+        }
+    }
+    let addr: SocketAddr = format!("{}:{}", ip?, port?).parse().ok()?;
+    Some((addr, pt?))
+}
+
+// ---------- Engine ----------
+#[derive(Clone)]
+struct OutReq {
+    method: String, ruri: String, to: String, to_tag: Option<String>, call_id: String, from_tag: String,
+    cseq: u32, branch: String, extra: Vec<String>, body: String, ctype: String, tries: u8,
+}
+
+struct Call {
+    call_id: String, local_tag: String, remote_tag: Option<String>, remote_uri: String, target: String,
+    cseq: u32, incoming: bool, invite: Option<(Msg, SocketAddr)>, established: bool, peer: String,
+    service: bool, cancelled: bool, media: Option<Media>, rtp: Option<UdpSocket>, local_sdp: String,
+}
+
+struct Sub { call_id: String, from_tag: String, to_tag: Option<String>, cseq: u32, refresh: Instant }
+
+struct Inner {
+    pending: HashMap<String, OutReq>,
+    reg_call_id: String, reg_tag: String, reg_cseq: u32, next_reg: Instant, registered: bool,
+    subs: HashMap<String, Sub>,
+    call: Option<Call>,
+}
+
+pub struct Engine {
+    sock: UdpSocket, server: SocketAddr, domain: String, cfg: Config, ip: String, port: u16,
+    emit: Emit, inner: Mutex<Inner>, running: AtomicBool, pub ctl: Arc<MediaCtl>,
+}
+
+const REG_EXPIRES: u32 = 300;
+const SUB_EXPIRES: u32 = 600;
+
+impl Engine {
+    pub fn start(cfg: Config, ctl: Arc<MediaCtl>, emit: Emit) -> Result<Arc<Engine>, String> {
+        let host = cfg.server.trim().trim_start_matches("sip:").to_string();
+        let target = if host.contains(':') { host.clone() } else { format!("{host}:5060") };
+        let server = target.to_socket_addrs().map_err(|e| format!("Servidor inválido: {e}"))?.find(|a| a.is_ipv4()).ok_or("Servidor sem IPv4")?;
+        let domain = host.split(':').next().unwrap_or(&host).to_string();
+        let probe = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+        probe.connect(server).map_err(|e| format!("Sem rota até o servidor: {e}"))?;
+        let ip = probe.local_addr().map_err(|e| e.to_string())?.ip().to_string();
+        let sock = UdpSocket::bind("0.0.0.0:5060").or_else(|_| UdpSocket::bind("0.0.0.0:0")).map_err(|e| e.to_string())?;
+        let port = sock.local_addr().map_err(|e| e.to_string())?.port();
+        sock.set_read_timeout(Some(Duration::from_millis(300))).ok();
+        let eng = Arc::new(Engine {
+            sock, server, domain, cfg, ip, port, emit, ctl, running: AtomicBool::new(true),
+            inner: Mutex::new(Inner {
+                pending: HashMap::new(), reg_call_id: format!("{}@softphone", rand_hex(20)), reg_tag: rand_hex(10),
+                reg_cseq: 0, next_reg: Instant::now(), registered: false, subs: HashMap::new(), call: None,
+            }),
+        });
+        (eng.emit)("sip-reg", json!({"state": "connecting"}));
+        let e = eng.clone();
+        thread::spawn(move || e.recv_loop());
+        let e = eng.clone();
+        thread::spawn(move || e.timer_loop());
+        Ok(eng)
+    }
+
+    pub fn stop(&self) {
+        let has_call = self.inner.lock().unwrap().call.is_some();
+        if has_call { self.hangup(); }
+        let mut i = self.inner.lock().unwrap();
+        let subs: Vec<String> = i.subs.keys().cloned().collect();
+        for ext in subs { self.send_subscribe(&mut i, &ext, 0); }
+        if i.registered { self.send_register(&mut i, 0); }
+        drop(i);
+        self.running.store(false, Ordering::Relaxed);
+    }
+
+    fn aor(&self) -> String { format!("sip:{}@{}", self.user(), self.domain) }
+    fn user(&self) -> &str { if self.cfg.user.is_empty() { &self.cfg.login } else { &self.cfg.user } }
+    fn local(&self) -> String { format!("{}:{}", self.ip, self.port) }
+    fn send(&self, s: &str, to: SocketAddr) { let _ = self.sock.send_to(s.as_bytes(), to); }
+
+    fn build(&self, r: &OutReq, auth: Option<String>) -> String {
+        let to_tag = r.to_tag.as_ref().map(|t| format!(";tag={t}")).unwrap_or_default();
+        let mut s = format!(
+            "{m} {ruri} SIP/2.0\r\nVia: SIP/2.0/UDP {local};branch={b};rport\r\nMax-Forwards: 70\r\nFrom: <{aor}>;tag={ft}\r\nTo: <{to}>{to_tag}\r\nCall-ID: {cid}\r\nCSeq: {cseq} {m}\r\nContact: <sip:{user}@{local};transport=udp>\r\nUser-Agent: Softphone Issabel\r\nAllow: INVITE, ACK, CANCEL, BYE, OPTIONS, NOTIFY, INFO\r\n",
+            m = r.method, ruri = r.ruri, local = self.local(), b = r.branch, aor = self.aor(), ft = r.from_tag,
+            to = r.to, cid = r.call_id, cseq = r.cseq, user = self.user(),
+        );
+        if let Some(a) = auth { s += &a; s += "\r\n"; }
+        for e in &r.extra { s += e; s += "\r\n"; }
+        if !r.body.is_empty() { s += &format!("Content-Type: {}\r\n", r.ctype); }
+        s += &format!("Content-Length: {}\r\n\r\n{}", r.body.len(), r.body);
+        s
+    }
+
+    fn send_req(&self, i: &mut Inner, r: OutReq) {
+        let raw = self.build(&r, None);
+        self.send(&raw, self.server);
+        if r.method != "ACK" { i.pending.insert(format!("{} {}", r.call_id, r.method), r); }
+    }
+
+    fn new_branch() -> String { format!("z9hG4bK{}", rand_hex(16)) }
+
+    fn send_register(&self, i: &mut Inner, expires: u32) {
+        i.reg_cseq += 1;
+        let r = OutReq {
+            method: "REGISTER".into(), ruri: format!("sip:{}", self.domain), to: self.aor(), to_tag: None,
+            call_id: i.reg_call_id.clone(), from_tag: i.reg_tag.clone(), cseq: i.reg_cseq, branch: Self::new_branch(),
+            extra: vec![format!("Expires: {expires}")], body: String::new(), ctype: String::new(), tries: 0,
+        };
+        i.next_reg = Instant::now() + Duration::from_secs(if expires == 0 { 1_000_000 } else { (REG_EXPIRES - 30) as u64 });
+        self.send_req(i, r);
+    }
+
+    fn send_subscribe(&self, i: &mut Inner, ext: &str, expires: u32) {
+        let uri = format!("sip:{ext}@{}", self.domain);
+        let sub = i.subs.entry(ext.to_string()).or_insert_with(|| Sub {
+            call_id: format!("{}@softphone", rand_hex(20)), from_tag: rand_hex(10), to_tag: None, cseq: 0, refresh: Instant::now(),
+        });
+        sub.cseq += 1;
+        sub.refresh = Instant::now() + Duration::from_secs((SUB_EXPIRES - 60) as u64);
+        let r = OutReq {
+            method: "SUBSCRIBE".into(), ruri: uri.clone(), to: uri, to_tag: sub.to_tag.clone(), call_id: sub.call_id.clone(),
+            from_tag: sub.from_tag.clone(), cseq: sub.cseq, branch: Self::new_branch(),
+            extra: vec!["Event: dialog".into(), "Accept: application/dialog-info+xml".into(), format!("Expires: {expires}")],
+            body: String::new(), ctype: String::new(), tries: 0,
+        };
+        if expires == 0 { i.subs.remove(ext); }
+        self.send_req(i, r);
+    }
+
+    pub fn set_subscriptions(&self, exts: Vec<String>) {
+        let mut i = self.inner.lock().unwrap();
+        let old: Vec<String> = i.subs.keys().cloned().collect();
+        for e in old.iter().filter(|e| !exts.contains(e)) { self.send_subscribe(&mut i, e, 0); }
+        if !i.registered { return; }
+        for e in exts.iter().filter(|e| !old.contains(e)) { self.send_subscribe(&mut i, e, SUB_EXPIRES); }
+    }
+
+    fn timer_loop(self: Arc<Self>) {
+        let mut ka = Instant::now();
+        while self.running.load(Ordering::Relaxed) {
+            {
+                let mut i = self.inner.lock().unwrap();
+                if Instant::now() >= i.next_reg { self.send_register(&mut i, REG_EXPIRES); }
+                if i.registered {
+                    let due: Vec<String> = i.subs.iter().filter(|(_, s)| Instant::now() >= s.refresh).map(|(k, _)| k.clone()).collect();
+                    for e in due { self.send_subscribe(&mut i, &e, SUB_EXPIRES); }
+                }
+            }
+            if ka.elapsed() > Duration::from_secs(15) { self.send("\r\n\r\n", self.server); ka = Instant::now(); }
+            thread::sleep(Duration::from_millis(500));
+        }
+    }
+
+    fn recv_loop(self: Arc<Self>) {
+        let mut buf = vec![0u8; 65535];
+        while self.running.load(Ordering::Relaxed) {
+            let Ok((n, src)) = self.sock.recv_from(&mut buf) else { continue };
+            let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+            if raw.trim().is_empty() { continue; }
+            let Some(m) = Msg::parse(&raw) else { continue };
+            if m.is_response() { self.on_response(m); } else { self.on_request(m, src); }
+        }
+    }
+
+    fn on_response(&self, m: Msg) {
+        let code = m.status();
+        let (cseq, method) = m.cseq();
+        let key = format!("{} {}", m.call_id(), method);
+        let mut i = self.inner.lock().unwrap();
+        let Some(mut req) = i.pending.get(&key).cloned() else { return };
+        if req.cseq != cseq { return; }
+        if code < 200 {
+            if method == "INVITE" {
+                if let Some(c) = i.call.as_mut() {
+                    if code == 180 || code == 183 {
+                        if !c.service { (self.emit)("sip-call", json!({"state": "ringing", "peer": c.peer})); }
+                        if code == 183 && c.media.is_none() { self.start_media(c, &m.body); }
+                    }
+                    if let Some(t) = m.h("to").and_then(tag_of) { c.remote_tag = Some(t); }
+                    if c.cancelled { self.send_cancel(&req); }
+                }
+            }
+            return;
+        }
+        i.pending.remove(&key);
+        if method == "INVITE" && code >= 300 { self.send_ack_non2xx(&req, &m); }
+        if (code == 401 || code == 407) && req.tries < 2 {
+            let chal = m.h(if code == 401 { "www-authenticate" } else { "proxy-authenticate" }).unwrap_or("").to_string();
+            req.cseq += 1; req.tries += 1; req.branch = Self::new_branch();
+            if req.method == "REGISTER" { i.reg_cseq = req.cseq; }
+            if req.method == "INVITE" { if let Some(c) = i.call.as_mut() { c.cseq = req.cseq; } }
+            if req.method == "SUBSCRIBE" { if let Some(s) = i.subs.values_mut().find(|s| s.call_id == req.call_id) { s.cseq = req.cseq; } }
+            let a = digest(&chal, &req.method, &req.ruri, &self.cfg.login, &self.cfg.password);
+            let raw = self.build(&req, Some(format!("{}: {a}", if code == 401 { "Authorization" } else { "Proxy-Authorization" })));
+            self.send(&raw, self.server);
+            i.pending.insert(key, req);
+            return;
+        }
+        match method.as_str() {
+            "REGISTER" => {
+                let exp0 = req.extra.iter().any(|e| e == "Expires: 0");
+                if (200..300).contains(&code) && !exp0 {
+                    let first = !i.registered;
+                    i.registered = true;
+                    (self.emit)("sip-reg", json!({"state": "registered"}));
+                    if first {
+                        let exts: Vec<String> = i.subs.keys().cloned().collect();
+                        i.subs.clear();
+                        for e in exts { self.send_subscribe(&mut i, &e, SUB_EXPIRES); }
+                    }
+                } else if !(200..300).contains(&code) {
+                    i.registered = false;
+                    i.next_reg = Instant::now() + Duration::from_secs(30);
+                    (self.emit)("sip-reg", json!({"state": "failed", "reason": format!("{code} {}", m.start.splitn(3, ' ').nth(2).unwrap_or(""))}));
+                }
+            }
+            "SUBSCRIBE" => {
+                let ext = i.subs.iter().find(|(_, s)| s.call_id == req.call_id).map(|(k, _)| k.clone());
+                if let Some(ext) = ext {
+                    if (200..300).contains(&code) {
+                        if let Some(t) = m.h("to").and_then(tag_of) { if let Some(s) = i.subs.get_mut(&ext) { s.to_tag = Some(t); } }
+                    } else {
+                        if let Some(s) = i.subs.get_mut(&ext) { s.to_tag = None; s.call_id = format!("{}@softphone", rand_hex(20)); s.refresh = Instant::now() + Duration::from_secs(60); }
+                        (self.emit)("sip-presence", json!({"ext": ext, "state": if code == 404 { "offline" } else { "unknown" }}));
+                    }
+                }
+            }
+            "INVITE" => {
+                let Some(c) = i.call.as_mut() else { return };
+                if c.call_id != req.call_id { return; }
+                if (200..300).contains(&code) {
+                    c.remote_tag = m.h("to").and_then(tag_of);
+                    if let Some(ct) = m.h("contact") { c.target = uri_of(ct); }
+                    c.established = true;
+                    let ack = OutReq { method: "ACK".into(), ruri: c.target.clone(), to: c.remote_uri.clone(), to_tag: c.remote_tag.clone(),
+                        call_id: c.call_id.clone(), from_tag: c.local_tag.clone(), cseq, branch: Self::new_branch(),
+                        extra: vec![], body: String::new(), ctype: String::new(), tries: 0 };
+                    let raw = self.build(&ack, None);
+                    self.send(&raw, self.server);
+                    if c.cancelled { drop(i); self.hangup(); return; }
+                    if !c.service {
+                        if c.media.is_none() { self.start_media(c, &m.body); }
+                        (self.emit)("sip-call", json!({"state": "active", "peer": c.peer}));
+                    }
+                } else {
+                    let svc = c.service;
+                    let peer = c.peer.clone();
+                    i.call = None;
+                    if !svc { (self.emit)("sip-call", json!({"state": "ended", "peer": peer, "reason": code})); }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn send_ack_non2xx(&self, req: &OutReq, resp: &Msg) {
+        let to_tag = resp.h("to").and_then(tag_of);
+        let ack = OutReq { method: "ACK".into(), to_tag, extra: vec![], body: String::new(), ..req.clone() };
+        let raw = self.build(&ack, None);
+        self.send(&raw, self.server);
+    }
+
+    fn send_cancel(&self, invite: &OutReq) {
+        let c = OutReq { method: "CANCEL".into(), extra: vec![], body: String::new(), to_tag: None, ..invite.clone() };
+        let raw = self.build(&c, None);
+        self.send(&raw, self.server);
+    }
+
+    fn start_media(&self, c: &mut Call, body: &str) {
+        let Some((addr, pt)) = parse_sdp(body) else { return };
+        let Some(sock) = c.rtp.take() else { return };
+        c.media = Some(Media::start(sock, addr, pt, self.ctl.clone()));
+    }
+
+    fn respond(&self, req: &Msg, src: SocketAddr, code: u16, reason: &str, to_tag: Option<&str>, body: Option<String>) {
+        let mut s = format!("SIP/2.0 {code} {reason}\r\n");
+        for v in req.all("via") { s += &format!("Via: {v}\r\n"); }
+        s += &format!("From: {}\r\n", req.h("from").unwrap_or(""));
+        let to = req.h("to").unwrap_or("");
+        match (to_tag, tag_of(to)) {
+            (Some(t), None) => s += &format!("To: {to};tag={t}\r\n"),
+            _ => s += &format!("To: {to}\r\n"),
+        }
+        s += &format!("Call-ID: {}\r\nCSeq: {}\r\n", req.call_id(), req.h("cseq").unwrap_or(""));
+        if req.method() == "INVITE" { s += &format!("Contact: <sip:{}@{};transport=udp>\r\n", self.user(), self.local()); }
+        s += "User-Agent: Softphone Issabel\r\nAllow: INVITE, ACK, CANCEL, BYE, OPTIONS, NOTIFY, INFO\r\n";
+        match body {
+            Some(b) => s += &format!("Content-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{b}", b.len()),
+            None => s += "Content-Length: 0\r\n\r\n",
+        }
+        self.send(&s, src);
+    }
+
+    fn on_request(&self, m: Msg, src: SocketAddr) {
+        let mut i = self.inner.lock().unwrap();
+        match m.method() {
+            "OPTIONS" | "INFO" | "MESSAGE" => self.respond(&m, src, 200, "OK", None, None),
+            "NOTIFY" => {
+                self.respond(&m, src, 200, "OK", None, None);
+                let cid = m.call_id();
+                let ext = i.subs.iter().find(|(_, s)| s.call_id == cid).map(|(k, _)| k.clone());
+                if let Some(ext) = ext {
+                    if m.h("subscription-state").map(|s| s.starts_with("terminated")).unwrap_or(false) {
+                        if let Some(s) = i.subs.get_mut(&ext) { s.to_tag = None; s.call_id = format!("{}@softphone", rand_hex(20)); s.refresh = Instant::now() + Duration::from_secs(5); }
+                    }
+                    if !m.body.trim().is_empty() { (self.emit)("sip-presence", json!({"ext": ext, "body": m.body})); }
+                }
+            }
+            "INVITE" => {
+                let cid = m.call_id();
+                if let Some(c) = i.call.as_mut() {
+                    if c.call_id == cid {
+                        // re-INVITE (espera/refresh): responde com o mesmo SDP local.
+                        let (tag, body) = (c.local_tag.clone(), c.local_sdp.clone());
+                        self.respond(&m, src, 200, "OK", Some(&tag), if body.is_empty() { None } else { Some(body) });
+                        return;
+                    }
+                    self.respond(&m, src, 486, "Busy Here", Some(&rand_hex(10)), None);
+                    return;
+                }
+                let tag = rand_hex(10);
+                let from = m.h("from").unwrap_or("").to_string();
+                let remote_uri = uri_of(&from);
+                let disp = from.split('<').next().unwrap_or("").trim().trim_matches('"').to_string();
+                let num = user_of(&remote_uri);
+                let peer = if disp.is_empty() || disp == num { num.clone() } else { format!("{disp} ({num})") };
+                self.respond(&m, src, 100, "Trying", None, None);
+                self.respond(&m, src, 180, "Ringing", Some(&tag), None);
+                i.call = Some(Call {
+                    call_id: cid, local_tag: tag, remote_tag: tag_of(&from), remote_uri: remote_uri.clone(),
+                    target: m.h("contact").map(uri_of).unwrap_or(remote_uri), cseq: 0, incoming: true,
+                    invite: Some((m, src)), established: false, peer: peer.clone(), service: false, cancelled: false, media: None, rtp: None, local_sdp: String::new(),
+                });
+                (self.emit)("sip-call", json!({"state": "incoming", "peer": peer}));
+            }
+            "ACK" => {}
+            "BYE" => {
+                self.respond(&m, src, 200, "OK", None, None);
+                if i.call.as_ref().map(|c| c.call_id == m.call_id()).unwrap_or(false) {
+                    let c = i.call.take().unwrap();
+                    if !c.service { (self.emit)("sip-call", json!({"state": "ended", "peer": c.peer})); }
+                }
+            }
+            "CANCEL" => {
+                self.respond(&m, src, 200, "OK", None, None);
+                if i.call.as_ref().map(|c| c.call_id == m.call_id() && !c.established).unwrap_or(false) {
+                    let c = i.call.take().unwrap();
+                    if let Some((inv, s)) = &c.invite { self.respond(inv, *s, 487, "Request Terminated", Some(&c.local_tag), None); }
+                    (self.emit)("sip-call", json!({"state": "ended", "peer": c.peer, "reason": "missed"}));
+                }
+            }
+            _ => self.respond(&m, src, 501, "Not Implemented", None, None),
+        }
+    }
+
+    // ---------- Ações ----------
+    pub fn call(&self, target: &str, service: bool) -> Result<(), String> {
+        let mut i = self.inner.lock().unwrap();
+        if !i.registered { return Err("Ramal não registrado".into()); }
+        if i.call.is_some() { return Err("Já existe uma chamada".into()); }
+        let rtp = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+        let port = rtp.local_addr().map_err(|e| e.to_string())?.port();
+        let uri = format!("sip:{target}@{}", self.domain);
+        let call_id = format!("{}@softphone", rand_hex(20));
+        let tag = rand_hex(10);
+        let offer = sdp(&self.ip, port, &[0, 8]);
+        i.call = Some(Call {
+            call_id: call_id.clone(), local_tag: tag.clone(), remote_tag: None, remote_uri: uri.clone(), target: uri.clone(),
+            cseq: 1, incoming: false, invite: None, established: false, peer: target.to_string(), service, cancelled: false,
+            media: None, rtp: Some(rtp), local_sdp: offer.clone(),
+        });
+        let r = OutReq {
+            method: "INVITE".into(), ruri: uri.clone(), to: uri, to_tag: None, call_id, from_tag: tag, cseq: 1,
+            branch: Self::new_branch(), extra: vec![], body: offer, ctype: "application/sdp".into(), tries: 0,
+        };
+        self.send_req(&mut i, r);
+        if !service { (self.emit)("sip-call", json!({"state": "calling", "peer": target})); }
+        Ok(())
+    }
+
+    pub fn answer(&self) -> Result<(), String> {
+        let mut i = self.inner.lock().unwrap();
+        let Some(c) = i.call.as_mut() else { return Err("Sem chamada".into()) };
+        if !c.incoming || c.established { return Ok(()); }
+        let (inv, src) = c.invite.clone().ok_or("Sem INVITE")?;
+        let rtp = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+        let port = rtp.local_addr().map_err(|e| e.to_string())?.port();
+        let pt = parse_sdp(&inv.body).map(|(_, p)| p).unwrap_or(0);
+        let body = sdp(&self.ip, port, &[pt]);
+        c.rtp = Some(rtp);
+        c.local_sdp = body.clone();
+        self.start_media(c, &inv.body);
+        c.established = true;
+        let tag = c.local_tag.clone();
+        let peer = c.peer.clone();
+        self.respond(&inv, src, 200, "OK", Some(&tag), Some(body));
+        (self.emit)("sip-call", json!({"state": "active", "peer": peer}));
+        Ok(())
+    }
+
+    pub fn hangup(&self) {
+        let mut i = self.inner.lock().unwrap();
+        let Some(c) = i.call.as_mut() else { return };
+        if c.established {
+            c.cseq += 1;
+            let bye = OutReq {
+                method: "BYE".into(), ruri: c.target.clone(), to: c.remote_uri.clone(), to_tag: c.remote_tag.clone(),
+                call_id: c.call_id.clone(), from_tag: c.local_tag.clone(), cseq: c.cseq, branch: Self::new_branch(),
+                extra: vec![], body: String::new(), ctype: String::new(), tries: 0,
+            };
+            let raw = self.build(&bye, None);
+            self.send(&raw, self.server);
+        } else if c.incoming {
+            if let Some((inv, src)) = &c.invite { self.respond(inv, *src, 486, "Busy Here", Some(&c.local_tag), None); }
+        } else {
+            let key = format!("{} INVITE", c.call_id);
+            if let Some(inv) = i.pending.get(&key).cloned() { self.send_cancel(&inv); }
+        }
+        let c = i.call.take().unwrap();
+        if !c.service { (self.emit)("sip-call", json!({"state": "ended", "peer": c.peer})); }
+    }
+
+    pub fn dtmf(&self, d: char) {
+        if let Some(m) = self.inner.lock().unwrap().call.as_ref().and_then(|c| c.media.as_ref()) { m.dtmf(d); }
+    }
+
+    /// Disca um código de serviço (*78/*79) sem mostrar chamada na tela e desliga após alguns segundos.
+    pub fn service_code(self: &Arc<Self>, code: &str) -> Result<(), String> {
+        self.call(code, true)?;
+        let me = self.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(3000));
+            let is_svc = me.inner.lock().unwrap().call.as_ref().map(|c| c.service).unwrap_or(false);
+            if is_svc { me.hangup(); }
+        });
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parses_headers_and_tags() {
+        let m = Msg::parse("SIP/2.0 200 OK\r\nCSeq: 2 REGISTER\r\ni: abc\r\nTo: \"X\" <sip:2102@1.2.3.4>;tag=zz\r\n\r\n").unwrap();
+        assert_eq!(m.status(), 200);
+        assert_eq!(m.cseq(), (2, "REGISTER".into()));
+        assert_eq!(m.call_id(), "abc");
+        assert_eq!(tag_of(m.h("to").unwrap()).as_deref(), Some("zz"));
+        assert_eq!(uri_of(m.h("to").unwrap()), "sip:2102@1.2.3.4");
+    }
+    #[test]
+    fn digest_rfc2617_example() {
+        // Exemplo clássico RFC 2617 adaptado (sem qop).
+        let chal = r#"Digest realm="asterisk", nonce="abc123""#;
+        let d = digest(chal, "REGISTER", "sip:192.168.200.11", "2102", "secret");
+        let ha1 = format!("{:x}", md5::compute("2102:asterisk:secret"));
+        let ha2 = format!("{:x}", md5::compute("REGISTER:sip:192.168.200.11"));
+        let resp = format!("{:x}", md5::compute(format!("{ha1}:abc123:{ha2}")));
+        assert!(d.contains(&format!("response=\"{resp}\"")));
+    }
+    #[test]
+    fn parses_sdp() {
+        let (a, pt) = parse_sdp("v=0\r\nc=IN IP4 192.168.200.11\r\nm=audio 12000 RTP/AVP 8 0 101\r\n").unwrap();
+        assert_eq!(a.to_string(), "192.168.200.11:12000");
+        assert_eq!(pt, 8);
+    }
+}
