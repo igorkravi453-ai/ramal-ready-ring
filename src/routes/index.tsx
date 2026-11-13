@@ -1,8 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { Phone, PhoneOff, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, X, Plus, Trash2, ShieldCheck, PanelRightClose, PanelRightOpen } from "lucide-react";
-import { canDisableAutoAnswer, canEnableSupervisor, parsePresence, DND_ON_CODE, DND_OFF_CODE, type Presence } from "@/lib/softphone";
-import { isNative, nInvoke, nListen, animateWindowWidth } from "@/lib/native-sip";
+import { Phone, PhoneOff, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, X, Plus, Trash2, ShieldCheck, PanelRightClose, PanelRightOpen, LogOut, Power, Minus, Square } from "lucide-react";
+import { canDisableAutoAnswer, canEnableSupervisor, parsePresence, DND_ON_CODE, DND_OFF_CODE, formatDuration, type Presence } from "@/lib/softphone";
+import { isNative, nInvoke, nListen, animateWindowWidth, winAction } from "@/lib/native-sip";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -68,6 +68,17 @@ function Softphone() {
   const dndRef = useRef(dnd);
   const [native, setNative] = useState(false);
   const [panelOpen, setPanelOpen] = useState(true);
+  const [dndSince, setDndSince] = useState<number | null>(null);
+  const [offDuty, setOffDuty] = useState<number | null>(null);
+  const [presSince, setPresSince] = useState<Record<string, number>>({});
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
+  function updPres(ext: string, st: Presence) {
+    setPres((cur) => {
+      if (cur[ext] !== st) setPresSince((ps) => ({ ...ps, [ext]: Date.now() }));
+      return { ...cur, [ext]: st };
+    });
+  }
   autoRef.current = autoAnswer;
   dndRef.current = dnd;
 
@@ -86,7 +97,7 @@ function Softphone() {
         else if (p.state === "ended") { setCallState("idle"); setPeer(""); setMuted(false); }
       }),
       nListen<{ ext: string; body?: string; state?: Presence }>("sip-presence", (p) =>
-        setPres((cur) => ({ ...cur, [p.ext]: p.state ?? parsePresence(p.body || "") }))),
+        updPres(p.ext, p.state ?? parsePresence(p.body || ""))),
     ];
     return () => { offs.forEach((o) => o.then((f) => f())); };
   }, []);
@@ -94,8 +105,11 @@ function Softphone() {
   useEffect(() => {
     setPanelOpen(localStorage.getItem("panelOpen") !== "0");
     const saved = localStorage.getItem("sipcfg");
-    if (saved) { const c = JSON.parse(saved); setCfg(c); connect(c); } else setShowCfg(true);
+    const off = Number(localStorage.getItem("offDuty")) || null;
+    setOffDuty(off);
+    if (saved) { const c = JSON.parse(saved); setCfg(c); if (!off) connect(c); } else setShowCfg(true);
     setDnd(localStorage.getItem("dnd") === "1");
+    setDndSince(Number(localStorage.getItem("dndSince")) || null);
     setSupervisor(localStorage.getItem("supervisor") === "1");
     try { setContacts(JSON.parse(localStorage.getItem("contacts") || "[]")); } catch {}
     return () => { uaRef.current?.stop(); if (isNative()) nInvoke("sip_unregister"); };
@@ -113,8 +127,8 @@ function Softphone() {
       if (subs[c.ext] || !ua) continue;
       try {
         const sub = ua.subscribe(`sip:${c.ext}@${cfg.domain}`, "dialog", "application/dialog-info+xml", { expires: 600 });
-        sub.on("notify", (_f: boolean, _req: any, body?: string) => setPres((p) => ({ ...p, [c.ext]: parsePresence(body || "") })));
-        sub.on("terminated", () => { delete subs[c.ext]; setPres((p) => ({ ...p, [c.ext]: "offline" })); });
+        sub.on("notify", (_f: boolean, _req: any, body?: string) => updPres(c.ext, parsePresence(body || "")));
+        sub.on("terminated", () => { delete subs[c.ext]; updPres(c.ext, "offline"); });
         sub.subscribe();
         subs[c.ext] = sub;
       } catch { setPres((p) => ({ ...p, [c.ext]: "unknown" })); }
@@ -230,14 +244,22 @@ function Softphone() {
       s.on("confirmed", () => setTimeout(() => s.terminate(), 2500));
     }
     setDnd(next); localStorage.setItem("dnd", next ? "1" : "0");
+    const since = next ? Date.now() : null;
+    setDndSince(since); if (since) localStorage.setItem("dndSince", String(since)); else localStorage.removeItem("dndSince");
   }
+  function endShift() {
+    if (callState !== "idle") return;
+    if (native) nInvoke("sip_unregister").catch(() => {}); else { uaRef.current?.stop(); uaRef.current = null; }
+    setReg("off"); const t = Date.now(); setOffDuty(t); localStorage.setItem("offDuty", String(t));
+  }
+  function startShift() { setOffDuty(null); localStorage.removeItem("offDuty"); connect(cfg); }
   function toggleAuto() {
     if (autoAnswer) { setPin(""); setPinErr(false); setPinOpen(true); } else setAutoAnswer(true);
   }
   function submitPin() {
     if (canDisableAutoAnswer(pin)) { setAutoAnswer(false); setPinOpen(false); } else setPinErr(true);
   }
-  function save() { localStorage.setItem("sipcfg", JSON.stringify(cfg)); setShowCfg(false); connect(cfg); }
+  function save() { localStorage.setItem("sipcfg", JSON.stringify(cfg)); setShowCfg(false); if (!offDuty) connect(cfg); }
 
   const statusTxt = { off: "Desconectado", connecting: "Conectando…", registered: "Registrado", failed: "Falha" }[reg];
   const counts = { idle: 0, ringing: 0, busy: 0, dnd: 0, offline: 0, unknown: 0 } as Record<Presence, number>;
@@ -245,10 +267,12 @@ function Softphone() {
   const dot = { off: "bg-muted-foreground", connecting: "bg-warning", registered: "bg-success", failed: "bg-destructive" }[reg];
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-background p-4">
+    <div className="flex min-h-screen flex-col bg-background">
+    {native && <TitleBar title={`Softphone${cfg.login ? ` · ${cfg.user || cfg.login}` : ""}`} />}
+    <main className={`flex flex-1 items-center justify-center ${native ? "p-3" : "p-4"}`}>
       <audio ref={audioRef} autoPlay />
       <div className={supervisor ? `flex w-full flex-col gap-4 transition-[max-width] duration-300 lg:flex-row lg:items-stretch ${showPanel ? "max-w-6xl" : "max-w-sm"}` : "contents"}>
-      <div className="w-full max-w-sm shrink-0 rounded-[2rem] border border-border bg-card p-6 shadow-[var(--shadow-phone)]">
+      <div className="relative w-full max-w-sm shrink-0 overflow-hidden rounded-[2rem] border border-border bg-card p-6 shadow-[var(--shadow-phone)]">
         <header className="flex items-center justify-between">
           <div>
             <p className="font-display text-lg font-semibold text-foreground">{cfg.user || cfg.login || "Sem conta"}</p>
@@ -269,6 +293,12 @@ function Softphone() {
           </div>
         </header>
 
+        {dnd && (
+          <div role="alert" className="mt-4 flex items-center justify-between gap-2 rounded-xl border border-destructive/60 bg-destructive/15 px-3 py-2 text-destructive">
+            <span className="text-xs font-semibold">Em DND · <span className="font-display tabular-nums">{dndSince ? formatDuration(now - dndSince) : "--:--"}</span></span>
+            <button onClick={toggleDnd} className="rounded-lg bg-destructive px-2 py-1 text-xs font-medium text-destructive-foreground">Sair do DND</button>
+          </div>
+        )}
         <div className="mt-4 grid grid-cols-2 gap-2">
           <Toggle on={dnd} onClick={toggleDnd} icon={<Moon size={16} />} label="DND" tone="destructive" />
           <Toggle on={autoAnswer} onClick={toggleAuto} icon={<Zap size={16} />} label="Atend. auto" tone="primary" />
@@ -323,10 +353,23 @@ function Softphone() {
           <span className="w-8 text-right text-xs">{micVol}</span>
         </div>
         {log && reg === "failed" && <p className="mt-3 text-center text-xs text-destructive">{log}</p>}
+        <button onClick={endShift} disabled={callState !== "idle"} className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl border border-border py-2 text-sm text-muted-foreground transition hover:border-destructive/60 hover:text-destructive disabled:opacity-40">
+          <LogOut size={16} /> Encerrar plantão
+        </button>
+        {offDuty && (
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-card/95 p-6 text-center backdrop-blur">
+            <span className="flex h-16 w-16 items-center justify-center rounded-full bg-secondary text-muted-foreground"><Power size={28} /></span>
+            <div>
+              <p className="font-display text-xl font-semibold text-foreground">Plantão encerrado</p>
+              <p className="mt-1 text-sm text-muted-foreground">às {new Date(offDuty).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })} · ramal inativo, não recebe ligações</p>
+            </div>
+            <button onClick={startShift} className="flex items-center gap-2 rounded-2xl bg-success px-6 py-3 font-medium text-success-foreground shadow-lg transition active:scale-95"><Phone size={18} /> Iniciar plantão</button>
+          </div>
+        )}
       </div>
       {supervisor && (
         <div className={`flex min-w-0 transition-all duration-300 ease-out ${showPanel ? "flex-1 opacity-100" : "pointer-events-none max-h-0 opacity-0 lg:max-h-none lg:max-w-0 lg:-translate-x-4"} overflow-hidden`}>
-        <OpsPanel contacts={contacts} pres={pres} filter={filter} setFilter={setFilter} counts={counts}
+        <OpsPanel contacts={contacts} pres={pres} presSince={presSince} now={now} filter={filter} setFilter={setFilter} counts={counts}
           onCall={(ext) => { if (reg === "registered" && callState === "idle") call(ext); }}
           onAdd={() => setNewC({ id: crypto.randomUUID(), name: "", ext: "", blf: true })}
           onRemove={(id) => saveContacts(contacts.filter((c) => c.id !== id))} registered={reg === "registered"} />
@@ -404,6 +447,7 @@ function Softphone() {
         </Modal>
       )}
     </main>
+    </div>
   );
 }
 
@@ -431,9 +475,9 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
 }
 
 function initials(n: string) { return n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?"; }
-function OpsPanel({ contacts, pres, filter, setFilter, counts, onCall, onAdd, onRemove, registered }: {
+function OpsPanel({ contacts, pres, presSince, now, filter, setFilter, counts, onCall, onAdd, onRemove, registered }: {
   contacts: Contact[]; pres: Record<string, Presence>; filter: "all" | "alert"; setFilter: (f: "all" | "alert") => void;
-  counts: Record<Presence, number>; onCall: (ext: string) => void; onAdd: () => void; onRemove: (id: string) => void; registered: boolean;
+  presSince: Record<string, number>; now: number; counts: Record<Presence, number>; onCall: (ext: string) => void; onAdd: () => void; onRemove: (id: string) => void; registered: boolean;
 }) {
   const order: Presence[] = ["dnd", "ringing", "busy", "idle", "unknown", "offline"];
   const list = contacts
@@ -447,7 +491,7 @@ function OpsPanel({ contacts, pres, filter, setFilter, counts, onCall, onAdd, on
     const st = p(c);
     const tone = st === "idle" ? "text-success" : st === "dnd" || st === "busy" ? "text-destructive" : st === "ringing" ? "text-warning" : "text-muted-foreground";
     return (
-      <li key={c.id} className={`group relative rounded-2xl border bg-secondary/40 p-3 transition hover:bg-secondary ${st === "dnd" ? "border-destructive/70" : "border-border"}`}>
+      <li key={c.id} className={`group relative rounded-2xl border bg-secondary/40 p-3 transition hover:bg-secondary ${st === "dnd" ? (presSince[c.ext] && now - presSince[c.ext]! > 15 * 60_000 ? "border-destructive animate-pulse" : "border-destructive/70") : "border-border"}`}>
         {st === "dnd" && <span className="absolute right-3 top-0 rounded-b-md bg-destructive px-1.5 pb-1 pt-0.5 text-destructive-foreground"><span className="block h-2.5 w-2.5 rounded-full border-2 border-destructive-foreground" /></span>}
         <button onClick={() => onCall(c.ext)} className="flex w-full items-center gap-3 text-left">
           <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent font-display text-sm text-foreground">{initials(c.name)}</span>
@@ -456,7 +500,7 @@ function OpsPanel({ contacts, pres, filter, setFilter, counts, onCall, onAdd, on
             <span className="block text-xs text-muted-foreground">{c.blf ? PRES[st].label : "Sem presença"}</span>
           </span>
         </button>
-        <p className={`mt-3 flex items-center gap-1.5 text-sm ${tone}`}><span className={`h-2.5 w-2.5 rounded-full ${PRES[st].dot}`} />{st === "dnd" ? "Não perturbe (DND)" : PRES[st].label}</p>
+        <p className={`mt-3 flex items-center gap-1.5 text-sm ${tone}`}><span className={`h-2.5 w-2.5 rounded-full ${PRES[st].dot}`} />{st === "dnd" ? `DND${presSince[c.ext] ? ` há ${formatDuration(now - presSince[c.ext]!)}` : ""}` : PRES[st].label}</p>
         <button aria-label="Remover" onClick={() => onRemove(c.id)} className="absolute bottom-2 right-2 rounded-full p-1.5 text-muted-foreground opacity-0 hover:text-destructive group-hover:opacity-100"><Trash2 size={14} /></button>
       </li>
     );
@@ -488,5 +532,21 @@ function OpsPanel({ contacts, pres, filter, setFilter, counts, onCall, onAdd, on
         <ul className="grid gap-3 sm:grid-cols-2">{rest.map(card)}</ul>
       </div>
     </section>
+  );
+}
+
+function TitleBar({ title }: { title: string }) {
+  const btn = "flex h-9 w-11 items-center justify-center text-muted-foreground transition hover:bg-secondary hover:text-foreground";
+  return (
+    <div data-tauri-drag-region onDoubleClick={() => winAction("maximize")} className="sticky top-0 z-40 flex h-9 select-none items-center justify-between border-b border-border bg-card">
+      <span data-tauri-drag-region className="flex items-center gap-2 pl-3 text-xs font-medium text-muted-foreground">
+        <img src="/favicon.png" alt="" className="h-4 w-4 rounded" data-tauri-drag-region />{title}
+      </span>
+      <div className="flex">
+        <button aria-label="Minimizar" onClick={() => winAction("minimize")} className={btn}><Minus size={14} /></button>
+        <button aria-label="Maximizar" onClick={() => winAction("maximize")} className={btn}><Square size={11} /></button>
+        <button aria-label="Fechar" onClick={() => winAction("close")} className={`${btn} hover:bg-destructive hover:text-destructive-foreground`}><X size={15} /></button>
+      </div>
+    </div>
   );
 }
