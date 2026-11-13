@@ -1,7 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { Phone, PhoneOff, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, X, Plus, Trash2, ShieldCheck } from "lucide-react";
+import { Phone, PhoneOff, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, X, Plus, Trash2, ShieldCheck, PanelRightClose, PanelRightOpen } from "lucide-react";
 import { canDisableAutoAnswer, canEnableSupervisor, parsePresence, DND_ON_CODE, DND_OFF_CODE, type Presence } from "@/lib/softphone";
+import { isNative, nInvoke, nListen, animateWindowWidth } from "@/lib/native-sip";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -65,23 +66,47 @@ function Softphone() {
   const audioRef = useRef<HTMLAudioElement>(null);
   const autoRef = useRef(autoAnswer);
   const dndRef = useRef(dnd);
+  const [native, setNative] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(true);
   autoRef.current = autoAnswer;
   dndRef.current = dnd;
 
   useEffect(() => {
+    if (!isNative()) return;
+    setNative(true);
+    const offs: Promise<() => void>[] = [
+      nListen<{ state: RegState; reason?: string }>("sip-reg", (p) => { setReg(p.state); if (p.reason) setLog(p.reason); }),
+      nListen<{ state: string; peer?: string }>("sip-call", (p) => {
+        if (p.state === "incoming") {
+          if (dndRef.current) { nInvoke("sip_hangup"); return; }
+          setPeer(p.peer || "Desconhecido"); setCallState("ringing");
+          if (autoRef.current) setTimeout(() => nInvoke("sip_answer").catch(() => {}), 600);
+        } else if (p.state === "calling" || p.state === "ringing") setCallState("calling");
+        else if (p.state === "active") setCallState("active");
+        else if (p.state === "ended") { setCallState("idle"); setPeer(""); setMuted(false); }
+      }),
+      nListen<{ ext: string; body?: string; state?: Presence }>("sip-presence", (p) =>
+        setPres((cur) => ({ ...cur, [p.ext]: p.state ?? parsePresence(p.body || "") }))),
+    ];
+    return () => { offs.forEach((o) => o.then((f) => f())); };
+  }, []);
+
+  useEffect(() => {
+    setPanelOpen(localStorage.getItem("panelOpen") !== "0");
     const saved = localStorage.getItem("sipcfg");
     if (saved) { const c = JSON.parse(saved); setCfg(c); connect(c); } else setShowCfg(true);
     setDnd(localStorage.getItem("dnd") === "1");
     setSupervisor(localStorage.getItem("supervisor") === "1");
     try { setContacts(JSON.parse(localStorage.getItem("contacts") || "[]")); } catch {}
-    return () => uaRef.current?.stop();
+    return () => { uaRef.current?.stop(); if (isNative()) nInvoke("sip_unregister"); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
+    const wanted = supervisor && reg === "registered" ? contacts.filter((c) => c.blf && c.ext) : [];
+    if (isNative()) { if (reg === "registered") nInvoke("sip_subscribe", { exts: wanted.map((c) => c.ext) }).catch(() => {}); return; }
     const subs = subsRef.current;
     const ua = uaRef.current;
-    const wanted = supervisor && reg === "registered" ? contacts.filter((c) => c.blf && c.ext) : [];
     const keys = new Set(wanted.map((c) => c.ext));
     for (const ext of Object.keys(subs)) if (!keys.has(ext)) { try { subs[ext].terminate(); } catch {} delete subs[ext]; }
     for (const c of wanted) {
@@ -104,10 +129,22 @@ function Softphone() {
   function disableSup() { setSupervisor(false); localStorage.setItem("supervisor", "0"); }
 
   useEffect(() => { if (audioRef.current) audioRef.current.volume = volume / 100; }, [volume]);
+  useEffect(() => { if (native) nInvoke("sip_audio", { speaker: volume, mic: micVol, muted }); }, [native, volume, micVol, muted]);
+
+  // Janela desktop: largura acompanha o painel de operadores.
+  const showPanel = supervisor && panelOpen;
+  useEffect(() => { if (native) animateWindowWidth(showPanel ? 1080 : 420); }, [native, showPanel]);
+  function togglePanel() { const n = !panelOpen; setPanelOpen(n); localStorage.setItem("panelOpen", n ? "1" : "0"); }
 
   async function connect(c: Cfg) {
     uaRef.current?.stop();
     if (!c.domain || !c.login) return;
+    if (isNative()) {
+      setReg("connecting");
+      try { await nInvoke("sip_register", { server: c.domain, user: c.user, login: c.login, password: c.password }); }
+      catch (err) { setReg("failed"); setLog(String(err)); }
+      return;
+    }
     const JsSIP = (await import("jssip")).default;
     setReg("connecting");
     try {
@@ -162,10 +199,12 @@ function Softphone() {
     } catch { return raw; }
   }
   async function answer() {
+    if (native) { nInvoke("sip_answer").catch((e) => setLog(String(e))); return; }
     const s = sessRef.current; if (!s) return;
     try { s.answer({ mediaStream: await micStream() }); } catch { s.answer({ mediaConstraints: { audio: true, video: false } }); }
   }
   function call(target = number) {
+    if (native) { if (target) { setPeer(target); setCallState("calling"); nInvoke("sip_call", { target }).catch((e) => { setCallState("idle"); setLog(String(e)); }); } return; }
     if (!uaRef.current || !target) return;
     setPeer(target); setCallState("calling");
     micStream().catch(() => undefined).then((ms) => {
@@ -173,18 +212,20 @@ function Softphone() {
       bind(s);
     });
   }
-  function hangup() { sessRef.current?.terminate(); }
+  function hangup() { if (native) { nInvoke("sip_hangup"); return; } sessRef.current?.terminate(); }
   function toggleMute() {
+    if (native) { setMuted(!muted); return; }
     const s = sessRef.current; if (!s) return;
     muted ? s.unmute() : s.mute(); setMuted(!muted);
   }
   function press(k: string) {
-    if (callState === "active") sessRef.current?.sendDTMF(k);
+    if (callState === "active") { if (native) nInvoke("sip_dtmf", { digit: k }); else sessRef.current?.sendDTMF(k); }
     else setNumber((n) => n + k);
   }
   function toggleDnd() {
     const next = !dnd;
-    if (uaRef.current && reg === "registered") {
+    if (native && reg === "registered") nInvoke("sip_service", { code: next ? DND_ON_CODE : DND_OFF_CODE }).catch(() => {});
+    else if (uaRef.current && reg === "registered") {
       const s = uaRef.current.call(`sip:${next ? DND_ON_CODE : DND_OFF_CODE}@${cfg.domain}`, { mediaConstraints: { audio: true, video: false } });
       s.on("confirmed", () => setTimeout(() => s.terminate(), 2500));
     }
@@ -206,7 +247,7 @@ function Softphone() {
   return (
     <main className="flex min-h-screen items-center justify-center bg-background p-4">
       <audio ref={audioRef} autoPlay />
-      <div className={supervisor ? "flex w-full max-w-6xl flex-col gap-4 lg:flex-row lg:items-stretch" : "contents"}>
+      <div className={supervisor ? `flex w-full flex-col gap-4 transition-[max-width] duration-300 lg:flex-row lg:items-stretch ${showPanel ? "max-w-6xl" : "max-w-sm"}` : "contents"}>
       <div className="w-full max-w-sm shrink-0 rounded-[2rem] border border-border bg-card p-6 shadow-[var(--shadow-phone)]">
         <header className="flex items-center justify-between">
           <div>
@@ -216,7 +257,16 @@ function Softphone() {
               {dnd ? "Não perturbe" : statusTxt}{cfg.domain && ` · ${cfg.domain}`}
             </p>
           </div>
+          <div className="flex items-center">
+          {supervisor && (
+            <button aria-label={panelOpen ? "Recolher operadores" : "Mostrar operadores"} title={panelOpen ? "Recolher operadores" : "Mostrar operadores"} onClick={togglePanel}
+              className="relative rounded-full p-2 text-muted-foreground hover:bg-secondary hover:text-foreground">
+              {panelOpen ? <PanelRightClose size={20} /> : <PanelRightOpen size={20} />}
+              {!panelOpen && counts.dnd > 0 && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-destructive" />}
+            </button>
+          )}
           <button aria-label="Configurações" onClick={() => setShowCfg(true)} className="rounded-full p-2 text-muted-foreground hover:bg-secondary hover:text-foreground"><Settings size={20} /></button>
+          </div>
         </header>
 
         <div className="mt-4 grid grid-cols-2 gap-2">
@@ -275,10 +325,12 @@ function Softphone() {
         {log && reg === "failed" && <p className="mt-3 text-center text-xs text-destructive">{log}</p>}
       </div>
       {supervisor && (
+        <div className={`flex min-w-0 transition-all duration-300 ease-out ${showPanel ? "flex-1 opacity-100" : "pointer-events-none max-h-0 opacity-0 lg:max-h-none lg:max-w-0 lg:-translate-x-4"} overflow-hidden`}>
         <OpsPanel contacts={contacts} pres={pres} filter={filter} setFilter={setFilter} counts={counts}
           onCall={(ext) => { if (reg === "registered" && callState === "idle") call(ext); }}
           onAdd={() => setNewC({ id: crypto.randomUUID(), name: "", ext: "", blf: true })}
           onRemove={(id) => saveContacts(contacts.filter((c) => c.id !== id))} registered={reg === "registered"} />
+        </div>
       )}
       </div>
 
@@ -294,14 +346,14 @@ function Softphone() {
                 className="mt-1 w-full rounded-xl border border-input bg-secondary px-3 py-2 text-sm text-foreground outline-none focus:border-primary" />
             </label>
           ))}
-          <details className="text-xs text-muted-foreground">
+          {native ? <p className="text-xs text-muted-foreground">Conexão direta UDP 5060 (igual ao MicroSIP).</p> : <details className="text-xs text-muted-foreground">
             <summary className="cursor-pointer">Avançado</summary>
             <label className="mt-2 block">WebSocket (vazio = automático)
               <input value={cfg.ws} placeholder={cfg.domain ? wsUrl({ ...cfg, ws: "" }) : "wss://IP:8089/ws"}
                 onChange={(e) => setCfg({ ...cfg, ws: e.target.value })}
                 className="mt-1 w-full rounded-xl border border-input bg-secondary px-3 py-2 text-sm text-foreground outline-none focus:border-primary" />
             </label>
-          </details>
+          </details>}
           <details className="text-xs text-muted-foreground">
             <summary className="cursor-pointer">Gestão</summary>
             <div className="mt-2 flex items-center justify-between rounded-xl border border-border px-3 py-2">
