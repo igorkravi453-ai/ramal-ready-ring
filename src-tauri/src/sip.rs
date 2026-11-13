@@ -155,7 +155,7 @@ struct OutReq {
 struct Call {
     call_id: String, local_tag: String, remote_tag: Option<String>, remote_uri: String, target: String,
     cseq: u32, incoming: bool, invite: Option<(Msg, SocketAddr)>, established: bool, peer: String,
-    service: bool, cancelled: bool, media: Option<Media>, rtp: Option<UdpSocket>,
+    service: bool, cancelled: bool, media: Option<Media>, rtp: Option<UdpSocket>, local_sdp: String,
 }
 
 struct Sub { call_id: String, from_tag: String, to_tag: Option<String>, cseq: u32, refresh: Instant }
@@ -379,10 +379,7 @@ impl Engine {
                     let raw = self.build(&ack, None);
                     self.send(&raw, self.server);
                     if c.cancelled { drop(i); self.hangup(); return; }
-                    if c.service {
-                        let me = self as *const Engine as usize;
-                        let _ = me;
-                    } else {
+                    if !c.service {
                         if c.media.is_none() { self.start_media(c, &m.body); }
                         (self.emit)("sip-call", json!({"state": "active", "peer": c.peer}));
                     }
@@ -400,7 +397,7 @@ impl Engine {
     fn send_ack_non2xx(&self, req: &OutReq, resp: &Msg) {
         let to_tag = resp.h("to").and_then(tag_of);
         let ack = OutReq { method: "ACK".into(), to_tag, extra: vec![], body: String::new(), ..req.clone() };
-        let raw = self.build(&ack, None).replacen(&format!("CSeq: {} ACK", req.cseq), &format!("CSeq: {} ACK", req.cseq), 1);
+        let raw = self.build(&ack, None);
         self.send(&raw, self.server);
     }
 
@@ -455,11 +452,8 @@ impl Engine {
                 if let Some(c) = i.call.as_mut() {
                     if c.call_id == cid {
                         // re-INVITE (espera/refresh): responde com o mesmo SDP local.
-                        let port = c.rtp.as_ref().and_then(|s| s.local_addr().ok()).map(|a| a.port()).unwrap_or(0);
-                        let _ = port;
-                        let body = sdp(&self.ip, c.media.as_ref().map(|_| 0).unwrap_or(0), &[0, 8]);
-                        let _ = body;
-                        self.respond(&m, src, 200, "OK", Some(&c.local_tag.clone()), c.invite.as_ref().map(|_| String::new()).filter(|_| false));
+                        let (tag, body) = (c.local_tag.clone(), c.local_sdp.clone());
+                        self.respond(&m, src, 200, "OK", Some(&tag), if body.is_empty() { None } else { Some(body) });
                         return;
                     }
                     self.respond(&m, src, 486, "Busy Here", Some(&rand_hex(10)), None);
@@ -476,7 +470,7 @@ impl Engine {
                 i.call = Some(Call {
                     call_id: cid, local_tag: tag, remote_tag: tag_of(&from), remote_uri: remote_uri.clone(),
                     target: m.h("contact").map(uri_of).unwrap_or(remote_uri), cseq: 0, incoming: true,
-                    invite: Some((m, src)), established: false, peer: peer.clone(), service: false, cancelled: false, media: None, rtp: None,
+                    invite: Some((m, src)), established: false, peer: peer.clone(), service: false, cancelled: false, media: None, rtp: None, local_sdp: String::new(),
                 });
                 (self.emit)("sip-call", json!({"state": "incoming", "peer": peer}));
             }
@@ -510,14 +504,15 @@ impl Engine {
         let uri = format!("sip:{target}@{}", self.domain);
         let call_id = format!("{}@softphone", rand_hex(20));
         let tag = rand_hex(10);
+        let offer = sdp(&self.ip, port, &[0, 8]);
         i.call = Some(Call {
             call_id: call_id.clone(), local_tag: tag.clone(), remote_tag: None, remote_uri: uri.clone(), target: uri.clone(),
             cseq: 1, incoming: false, invite: None, established: false, peer: target.to_string(), service, cancelled: false,
-            media: None, rtp: Some(rtp),
+            media: None, rtp: Some(rtp), local_sdp: offer.clone(),
         });
         let r = OutReq {
             method: "INVITE".into(), ruri: uri.clone(), to: uri, to_tag: None, call_id, from_tag: tag, cseq: 1,
-            branch: Self::new_branch(), extra: vec![], body: sdp(&self.ip, port, &[0, 8]), ctype: "application/sdp".into(), tries: 0,
+            branch: Self::new_branch(), extra: vec![], body: offer, ctype: "application/sdp".into(), tries: 0,
         };
         self.send_req(&mut i, r);
         if !service { (self.emit)("sip-call", json!({"state": "calling", "peer": target})); }
@@ -534,6 +529,7 @@ impl Engine {
         let pt = parse_sdp(&inv.body).map(|(_, p)| p).unwrap_or(0);
         let body = sdp(&self.ip, port, &[pt]);
         c.rtp = Some(rtp);
+        c.local_sdp = body.clone();
         self.start_media(c, &inv.body);
         c.established = true;
         let tag = c.local_tag.clone();
@@ -559,11 +555,7 @@ impl Engine {
             if let Some((inv, src)) = &c.invite { self.respond(inv, *src, 486, "Busy Here", Some(&c.local_tag), None); }
         } else {
             let key = format!("{} INVITE", c.call_id);
-            match i.pending.get(&key).cloned() {
-                Some(inv) => { self.send_cancel(&inv); }
-                None => {}
-            }
-            if let Some(c) = i.call.as_mut() { c.cancelled = true; }
+            if let Some(inv) = i.pending.get(&key).cloned() { self.send_cancel(&inv); }
         }
         let c = i.call.take().unwrap();
         if !c.service { (self.emit)("sip-call", json!({"state": "ended", "peer": c.peer})); }

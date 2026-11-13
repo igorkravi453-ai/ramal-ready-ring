@@ -1,16 +1,58 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// App desktop: motor SIP nativo (UDP 5060 + RTP G.711) exposto como comandos Tauri.
+mod media;
+mod sip;
 
-// Ponto de entrada do app desktop. O motor SIP nativo (UDP 5060 / RTP via PJSIP)
-// será exposto aqui como comandos Tauri: sip_register, sip_call, sip_answer, sip_hangup.
+use media::MediaCtl;
+use sip::{Config, Engine};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, State};
+
+struct App {
+    engine: Mutex<Option<Arc<Engine>>>,
+    ctl: Arc<MediaCtl>,
+}
+
+fn eng(s: &State<App>) -> Result<Arc<Engine>, String> {
+    s.engine.lock().unwrap().clone().ok_or_else(|| "Ramal não configurado".to_string())
+}
+
 #[tauri::command]
-fn sip_register(server: String, user: String, login: String, password: String) -> Result<String, String> {
-    let _ = (&login, &password);
-    Err(format!("Motor SIP nativo ainda não integrado ({user}@{server})"))
+fn sip_register(app: AppHandle, s: State<App>, server: String, user: String, login: String, password: String) -> Result<(), String> {
+    if let Some(old) = s.engine.lock().unwrap().take() { old.stop(); }
+    let emit_app = app.clone();
+    let e = Engine::start(Config { server, user, login, password }, s.ctl.clone(), Box::new(move |ev, payload| { let _ = emit_app.emit(ev, payload); }))?;
+    *s.engine.lock().unwrap() = Some(e);
+    Ok(())
+}
+#[tauri::command]
+fn sip_unregister(s: State<App>) { if let Some(e) = s.engine.lock().unwrap().take() { e.stop(); } }
+#[tauri::command]
+fn sip_call(s: State<App>, target: String) -> Result<(), String> { eng(&s)?.call(&target, false) }
+#[tauri::command]
+fn sip_answer(s: State<App>) -> Result<(), String> { eng(&s)?.answer() }
+#[tauri::command]
+fn sip_hangup(s: State<App>) -> Result<(), String> { eng(&s)?.hangup(); Ok(()) }
+#[tauri::command]
+fn sip_dtmf(s: State<App>, digit: String) -> Result<(), String> { if let Some(d) = digit.chars().next() { eng(&s)?.dtmf(d); } Ok(()) }
+#[tauri::command]
+fn sip_service(s: State<App>, code: String) -> Result<(), String> { eng(&s)?.service_code(&code) }
+#[tauri::command]
+fn sip_subscribe(s: State<App>, exts: Vec<String>) -> Result<(), String> { eng(&s)?.set_subscriptions(exts); Ok(()) }
+#[tauri::command]
+fn sip_audio(s: State<App>, speaker: u32, mic: u32, muted: bool) {
+    s.ctl.speaker.store(speaker, Ordering::Relaxed);
+    s.ctl.mic.store(mic, Ordering::Relaxed);
+    s.ctl.muted.store(muted, Ordering::Relaxed);
 }
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![sip_register])
+        .manage(App { engine: Mutex::new(None), ctl: Arc::new(MediaCtl::new()) })
+        .invoke_handler(tauri::generate_handler![
+            sip_register, sip_unregister, sip_call, sip_answer, sip_hangup, sip_dtmf, sip_service, sip_subscribe, sip_audio
+        ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o Softphone");
 }
