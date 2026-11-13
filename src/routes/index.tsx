@@ -447,6 +447,7 @@ function Softphone() {
         </Modal>
       )}
     </main>
+    </div>
   );
 }
 
@@ -531,5 +532,21 @@ function OpsPanel({ contacts, pres, presSince, now, filter, setFilter, counts, o
         <ul className="grid gap-3 sm:grid-cols-2">{rest.map(card)}</ul>
       </div>
     </section>
+  );
+}
+
+function TitleBar({ title }: { title: string }) {
+  const btn = "flex h-9 w-11 items-center justify-center text-muted-foreground transition hover:bg-secondary hover:text-foreground";
+  return (
+    <div data-tauri-drag-region onDoubleClick={() => winAction("maximize")} className="sticky top-0 z-40 flex h-9 select-none items-center justify-between border-b border-border bg-card">
+      <span data-tauri-drag-region className="flex items-center gap-2 pl-3 text-xs font-medium text-muted-foreground">
+        <img src="/favicon.png" alt="" className="h-4 w-4 rounded" data-tauri-drag-region />{title}
+      </span>
+      <div className="flex">
+        <button aria-label="Minimizar" onClick={() => winAction("minimize")} className={btn}><Minus size={14} /></button>
+        <button aria-label="Maximizar" onClick={() => winAction("maximize")} className={btn}><Square size={11} /></button>
+        <button aria-label="Fechar" onClick={() => winAction("close")} className={`${btn} hover:bg-destructive hover:text-destructive-foreground`}><X size={15} /></button>
+      </div>
+    </div>
   );
 }

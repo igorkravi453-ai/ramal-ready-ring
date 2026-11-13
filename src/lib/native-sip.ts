@@ -33,3 +33,13 @@ export async function animateWindowWidth(target: number) {
   };
   requestAnimationFrame(step);
 }
+
+/** Botões da barra de título própria (janela sem moldura do Windows). */
+export async function winAction(a: "minimize" | "maximize" | "close") {
+  if (!isNative()) return;
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  const w = getCurrentWindow();
+  if (a === "minimize") await w.minimize();
+  else if (a === "maximize") await w.toggleMaximize();
+  else await w.close();
+}

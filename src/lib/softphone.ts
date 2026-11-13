@@ -32,3 +32,11 @@ export function parsePresence(body: string): Presence {
   if (b.includes("<basic>open</basic>")) return "idle";
   return "unknown";
 }
+
+/** Duração em mm:ss (ou h:mm:ss a partir de 1 hora). */
+export function formatDuration(ms: number): string {
+  const t = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), sec = t % 60;
+  const p = (n: number) => String(n).padStart(2, "0");
+  return h ? `${h}:${p(m)}:${p(sec)}` : `${p(m)}:${p(sec)}`;
+}
