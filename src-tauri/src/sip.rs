@@ -448,6 +448,7 @@ impl Engine {
                 if let Some(ext) = ext {
                     if m.h("subscription-state").map(|s| s.starts_with("terminated")).unwrap_or(false) {
                         if let Some(s) = i.subs.get_mut(&ext) { s.to_tag = None; s.call_id = format!("{}@softphone", rand_hex(20)); s.refresh = Instant::now() + Duration::from_secs(5); }
+                        (self.emit)("sip-presence", json!({"ext": ext, "state": "offline"}));
                     }
                     if !m.body.trim().is_empty() { (self.emit)("sip-presence", json!({"ext": ext, "body": m.body})); }
                 }

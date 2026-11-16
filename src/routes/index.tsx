@@ -85,12 +85,15 @@ function Softphone() {
   const uaRef = useRef<any>(null);
   const sessionsRef = useRef<Record<string, any>>({});
   const callsRef = useRef<UiCall[]>([]);
+  const presRef = useRef<Record<string, Presence>>({});
+  const selectedIdRef = useRef<string | null>(null);
   const presSinceRef = useRef<Record<string, number>>({});
   const audioRef = useRef<HTMLAudioElement>(null);
   const autoRef = useRef(autoAnswer);
   const dndRef = useRef(dnd);
   autoRef.current = autoAnswer;
   dndRef.current = dnd;
+  selectedIdRef.current = selectedId;
 
   const selected = calls.find((c) => c.id === selectedId) || null;
   const callState = selected?.state || "idle";
@@ -113,21 +116,16 @@ function Softphone() {
   }
   function updPres(ext: string, incoming: Presence) {
     if (!ext) return;
-    setPres((cur) => {
-      const previous = cur[ext] || "unknown";
-      const since = presSinceRef.current[ext] || 0;
-      const st = settlePresence(previous, incoming, Date.now() - since);
-      if (previous !== st) {
-        const at = Date.now();
-        presSinceRef.current = { ...presSinceRef.current, [ext]: at };
-        setPresSince(presSinceRef.current);
-      }
-      return { ...cur, [ext]: st };
-    });
-  }
-  function notifyPresence(ext: string, body: string) {
-    const next = parsePresence(body, callsRef.current.length && ext === cfg.login ? "busy" : pres[ext] || "unknown");
-    updPres(ext, next);
+    const previous = presRef.current[ext] || "unknown";
+    const since = presSinceRef.current[ext] || 0;
+    const st = settlePresence(previous, incoming, Date.now() - since);
+    if (previous !== st) {
+      const at = Date.now();
+      presSinceRef.current = { ...presSinceRef.current, [ext]: at };
+      setPresSince(presSinceRef.current);
+    }
+    presRef.current = { ...presRef.current, [ext]: st };
+    setPres(presRef.current);
   }
 
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
@@ -149,11 +147,13 @@ function Softphone() {
       }),
       nListen<{ ext: string; body?: string; state?: Presence }>("sip-presence", (p) => {
         if (p.state) updPres(p.ext, p.state);
-        else if (p.body) updPres(p.ext, parsePresence(p.body, pres[p.ext] || "unknown"));
+        else if (p.body) updPres(p.ext, parsePresence(p.body, presRef.current[p.ext] || "unknown"));
       }),
     ];
     return () => { offs.forEach((o) => o.then((f) => f())); };
-  }, [pres]);
+    // Eventos nativos usam refs para não recriar as inscrições a cada NOTIFY.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     setPanelOpen(localStorage.getItem("panelOpen") !== "0");
@@ -186,13 +186,13 @@ function Softphone() {
       if (subs[c.ext] || !ua) continue;
       try {
         const sub = ua.subscribe(`sip:${c.ext}@${cfg.domain}`, "dialog", "application/dialog-info+xml", { expires: 600 });
-        sub.on("notify", (_f: boolean, _req: any, body?: string) => updPres(c.ext, parsePresence(body || "", pres[c.ext] || "unknown")));
+        sub.on("notify", (_f: boolean, _req: any, body?: string) => updPres(c.ext, parsePresence(body || "", presRef.current[c.ext] || "unknown")));
         sub.on("terminated", () => { delete subs[c.ext]; updPres(c.ext, "offline"); });
         sub.subscribe();
         subs[c.ext] = sub;
       } catch { updPres(c.ext, "unknown"); }
     }
-  }, [supervisor, reg, contacts, cfg.domain, pres]);
+  }, [supervisor, reg, contacts, cfg.domain]);
 
   useEffect(() => { if (audioRef.current) audioRef.current.volume = volume / 100; }, [volume]);
   useEffect(() => { if (native) nInvoke("sip_audio", { speaker: volume, mic: micVol, muted }); }, [native, volume, micVol, muted]);
@@ -229,7 +229,7 @@ function Softphone() {
         if (s.direction === "incoming") {
           if (dndRef.current || callsRef.current.length >= 4) { s.terminate({ status_code: 486 }); return; }
           const id = crypto.randomUUID();
-          const active = callsRef.current.find((c) => c.id === selectedId && c.state === "active");
+          const active = callsRef.current.find((c) => c.id === selectedIdRef.current && c.state === "active");
           if (active) sessionsRef.current[active.id]?.hold();
           upsertCall(id, s.remote_identity?.uri?.user || "Desconhecido", "ringing"); setSelectedId(id);
           bind(s, id);
@@ -333,12 +333,14 @@ function Softphone() {
     setReg("off");
     const offline = Object.fromEntries(contacts.map((c) => [c.ext, "offline" as Presence]));
     if (cfg.login) offline[cfg.login] = "offline";
+    presRef.current = offline;
     setPres(offline);
     const t = Date.now(); setOffDuty(t); localStorage.setItem("offDuty", String(t));
   }
   function startShift() {
     setOffDuty(null); localStorage.removeItem("offDuty");
-    setPres(Object.fromEntries(contacts.map((c) => [c.ext, "unknown" as Presence])));
+    presRef.current = Object.fromEntries(contacts.map((c) => [c.ext, "unknown" as Presence]));
+    setPres(presRef.current);
     connect(cfg);
   }
   function toggleAuto() { if (autoAnswer) { setPin(""); setPinErr(false); setPinOpen(true); } else setAutoAnswer(true); }
