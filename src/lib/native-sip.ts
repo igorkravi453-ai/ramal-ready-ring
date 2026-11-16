@@ -21,6 +21,8 @@ export async function animateWindowWidth(target: number) {
   const scale = await win.scaleFactor();
   const size = (await win.innerSize()).toLogical(scale);
   const from = size.width;
+  const targetHeight = target > 500 ? 680 : 650;
+  const fromHeight = size.height;
   const id = ++anim;
   const t0 = performance.now();
   const dur = 260;
@@ -28,7 +30,7 @@ export async function animateWindowWidth(target: number) {
     if (id !== anim) return;
     const k = Math.min(1, (now - t0) / dur);
     const e = 1 - Math.pow(1 - k, 3);
-    await win.setSize(new LogicalSize(Math.round(from + (target - from) * e), size.height));
+    await win.setSize(new LogicalSize(Math.round(from + (target - from) * e), Math.round(fromHeight + (targetHeight - fromHeight) * e)));
     if (k < 1) requestAnimationFrame(step);
   };
   requestAnimationFrame(step);
