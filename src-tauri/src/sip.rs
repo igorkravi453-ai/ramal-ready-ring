@@ -121,12 +121,14 @@ pub fn digest(chal: &str, method: &str, uri: &str, login: &str, pass: &str) -> S
 }
 
 // ---------- SDP ----------
-pub fn sdp(ip: &str, port: u16, pts: &[u8]) -> String {
+pub fn sdp(ip: &str, port: u16, pts: &[u8]) -> String { sdp_direction(ip, port, pts, "sendrecv") }
+
+fn sdp_direction(ip: &str, port: u16, pts: &[u8], direction: &str) -> String {
     let id = rand::random::<u32>() / 2;
     let list: Vec<String> = pts.iter().map(|p| p.to_string()).collect();
     let mut s = format!("v=0\r\no=- {id} {id} IN IP4 {ip}\r\ns=Softphone\r\nc=IN IP4 {ip}\r\nt=0 0\r\nm=audio {port} RTP/AVP {} 101\r\n", list.join(" "));
     for p in pts { s += &format!("a=rtpmap:{p} {}/8000\r\n", if *p == 8 { "PCMA" } else { "PCMU" }); }
-    s += "a=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-16\r\na=ptime:20\r\na=sendrecv\r\n";
+    s += &format!("a=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-16\r\na=ptime:20\r\na={direction}\r\n");
     s
 }
 /// Retorna (endereço RTP remoto, payload G.711 escolhido).
@@ -315,8 +317,8 @@ impl Engine {
             if method == "INVITE" {
                 if let Some(c) = i.calls.get_mut(&req.call_id) {
                     if code == 180 || code == 183 {
-                        if !c.service { (self.emit)("sip-call", json!({"state": "ringing", "peer": c.peer})); }
-                        if code == 183 && c.media.is_none() { self.start_media(c, &m.body); }
+                        if !c.service { (self.emit)("sip-call", json!({"id": c.call_id, "state": "ringing", "peer": c.peer})); }
+                        if code == 183 && c.media.is_none() && !c.held { self.start_media(c, &m.body); }
                     }
                     if let Some(t) = m.h("to").and_then(tag_of) { c.remote_tag = Some(t); }
                     if c.cancelled { self.send_cancel(&req); }
@@ -379,10 +381,10 @@ impl Engine {
                         extra: vec![], body: String::new(), ctype: String::new(), tries: 0 };
                     let raw = self.build(&ack, None);
                     self.send(&raw, self.server);
-                    if c.cancelled { drop(i); self.hangup(); return; }
+                    if c.cancelled { drop(i); self.hangup(Some(&req.call_id)); return; }
                     if !c.service {
                         if c.media.is_some() { c.media = None; }
-                        self.start_media(c, &m.body);
+                        if is_active && !c.held { self.start_media(c, &m.body); }
                         (self.emit)("sip-call", json!({"id": c.call_id, "state": if c.held { "held" } else { "active" }, "peer": c.peer}));
                     }
                 } else {
@@ -452,16 +454,17 @@ impl Engine {
             }
             "INVITE" => {
                 let cid = m.call_id();
-                if let Some(c) = i.calls.get_mut(&req.call_id) {
-                    if c.call_id == cid {
-                        // re-INVITE (espera/refresh): responde com o mesmo SDP local.
-                        let (tag, body) = (c.local_tag.clone(), c.local_sdp.clone());
-                        self.respond(&m, src, 200, "OK", Some(&tag), if body.is_empty() { None } else { Some(body) });
-                        return;
-                    }
+                if let Some(c) = i.calls.get_mut(&cid) {
+                    // re-INVITE (espera/refresh): responde com o SDP local atual.
+                    let (tag, body) = (c.local_tag.clone(), c.local_sdp.clone());
+                    self.respond(&m, src, 200, "OK", Some(&tag), if body.is_empty() { None } else { Some(body) });
+                    return;
+                }
+                if i.calls.len() >= 4 {
                     self.respond(&m, src, 486, "Busy Here", Some(&rand_hex(10)), None);
                     return;
                 }
+                if let Some(active) = i.active_call.clone() { let _ = self.set_held(&mut i, &active, true); }
                 let tag = rand_hex(10);
                 let from = m.h("from").unwrap_or("").to_string();
                 let remote_uri = uri_of(&from);
@@ -470,27 +473,30 @@ impl Engine {
                 let peer = if disp.is_empty() || disp == num { num.clone() } else { format!("{disp} ({num})") };
                 self.respond(&m, src, 100, "Trying", None, None);
                 self.respond(&m, src, 180, "Ringing", Some(&tag), None);
-                i.call = Some(Call {
-                    call_id: cid, local_tag: tag, remote_tag: tag_of(&from), remote_uri: remote_uri.clone(),
+                i.calls.insert(cid.clone(), Call {
+                    call_id: cid.clone(), local_tag: tag, remote_tag: tag_of(&from), remote_uri: remote_uri.clone(),
                     target: m.h("contact").map(uri_of).unwrap_or(remote_uri), cseq: 0, incoming: true,
-                    invite: Some((m, src)), established: false, peer: peer.clone(), service: false, cancelled: false, media: None, rtp: None, local_sdp: String::new(),
+                    invite: Some((m, src)), established: false, peer: peer.clone(), service: false, cancelled: false,
+                    held: false, media: None, rtp: None, local_sdp: String::new(),
                 });
-                (self.emit)("sip-call", json!({"state": "incoming", "peer": peer}));
+                i.active_call = Some(cid.clone());
+                (self.emit)("sip-call", json!({"id": cid, "state": "incoming", "peer": peer}));
             }
             "ACK" => {}
             "BYE" => {
                 self.respond(&m, src, 200, "OK", None, None);
-                if i.call.as_ref().map(|c| c.call_id == m.call_id()).unwrap_or(false) {
-                    let c = i.call.take().unwrap();
-                    if !c.service { (self.emit)("sip-call", json!({"state": "ended", "peer": c.peer})); }
+                if let Some(c) = i.calls.remove(&m.call_id()) {
+                    if i.active_call.as_deref() == Some(c.call_id.as_str()) { i.active_call = None; }
+                    if !c.service { (self.emit)("sip-call", json!({"id": c.call_id, "state": "ended", "peer": c.peer})); }
                 }
             }
             "CANCEL" => {
                 self.respond(&m, src, 200, "OK", None, None);
-                if i.call.as_ref().map(|c| c.call_id == m.call_id() && !c.established).unwrap_or(false) {
-                    let c = i.call.take().unwrap();
+                if i.calls.get(&m.call_id()).map(|c| !c.established).unwrap_or(false) {
+                    let c = i.calls.remove(&m.call_id()).unwrap();
+                    if i.active_call.as_deref() == Some(c.call_id.as_str()) { i.active_call = None; }
                     if let Some((inv, s)) = &c.invite { self.respond(inv, *s, 487, "Request Terminated", Some(&c.local_tag), None); }
-                    (self.emit)("sip-call", json!({"state": "ended", "peer": c.peer, "reason": "missed"}));
+                    (self.emit)("sip-call", json!({"id": c.call_id, "state": "ended", "peer": c.peer, "reason": "missed"}));
                 }
             }
             _ => self.respond(&m, src, 501, "Not Implemented", None, None),
@@ -498,33 +504,66 @@ impl Engine {
     }
 
     // ---------- Ações ----------
-    pub fn call(&self, target: &str, service: bool) -> Result<(), String> {
+    fn set_held(&self, i: &mut Inner, id: &str, held: bool) -> Result<(), String> {
+        let c = i.calls.get_mut(id).ok_or("Chamada não encontrada")?;
+        if !c.established { return Err("A chamada ainda não foi atendida".into()); }
+        if c.held == held { return Ok(()); }
+        c.media = None;
+        let rtp = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+        let port = rtp.local_addr().map_err(|e| e.to_string())?.port();
+        let pt = parse_sdp(&c.local_sdp).map(|(_, p)| p).unwrap_or(0);
+        c.rtp = Some(rtp);
+        c.local_sdp = sdp_direction(&self.ip, port, &[pt], if held { "sendonly" } else { "sendrecv" });
+        c.cseq += 1;
+        c.held = held;
+        let r = OutReq {
+            method: "INVITE".into(), ruri: c.target.clone(), to: c.remote_uri.clone(), to_tag: c.remote_tag.clone(),
+            call_id: c.call_id.clone(), from_tag: c.local_tag.clone(), cseq: c.cseq, branch: Self::new_branch(),
+            extra: vec![], body: c.local_sdp.clone(), ctype: "application/sdp".into(), tries: 0,
+        };
+        let peer = c.peer.clone();
+        self.send_req(i, r);
+        (self.emit)("sip-call", json!({"id": id, "state": if held { "held" } else { "active" }, "peer": peer}));
+        Ok(())
+    }
+
+    pub fn call(&self, target: &str, service: bool) -> Result<String, String> {
         let mut i = self.inner.lock().unwrap();
         if !i.registered { return Err("Ramal não registrado".into()); }
-        if i.call.is_some() { return Err("Já existe uma chamada".into()); }
+        if i.calls.len() >= 4 { return Err("Limite de 4 chamadas atingido".into()); }
+        if service && !i.calls.is_empty() { return Err("Não é possível usar códigos durante uma chamada".into()); }
+        if !service {
+            if let Some(active) = i.active_call.clone() { self.set_held(&mut i, &active, true)?; }
+        }
         let rtp = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
         let port = rtp.local_addr().map_err(|e| e.to_string())?.port();
         let uri = format!("sip:{target}@{}", self.domain);
         let call_id = format!("{}@softphone", rand_hex(20));
         let tag = rand_hex(10);
         let offer = sdp(&self.ip, port, &[0, 8]);
-        i.call = Some(Call {
+        i.calls.insert(call_id.clone(), Call {
             call_id: call_id.clone(), local_tag: tag.clone(), remote_tag: None, remote_uri: uri.clone(), target: uri.clone(),
             cseq: 1, incoming: false, invite: None, established: false, peer: target.to_string(), service, cancelled: false,
-            media: None, rtp: Some(rtp), local_sdp: offer.clone(),
+            held: false, media: None, rtp: Some(rtp), local_sdp: offer.clone(),
         });
+        i.active_call = Some(call_id.clone());
         let r = OutReq {
-            method: "INVITE".into(), ruri: uri.clone(), to: uri, to_tag: None, call_id, from_tag: tag, cseq: 1,
+            method: "INVITE".into(), ruri: uri.clone(), to: uri, to_tag: None, call_id: call_id.clone(), from_tag: tag, cseq: 1,
             branch: Self::new_branch(), extra: vec![], body: offer, ctype: "application/sdp".into(), tries: 0,
         };
         self.send_req(&mut i, r);
-        if !service { (self.emit)("sip-call", json!({"state": "calling", "peer": target})); }
-        Ok(())
+        if !service { (self.emit)("sip-call", json!({"id": call_id, "state": "calling", "peer": target})); }
+        Ok(call_id)
     }
 
-    pub fn answer(&self) -> Result<(), String> {
+    pub fn answer(&self, id: Option<&str>) -> Result<(), String> {
         let mut i = self.inner.lock().unwrap();
-        let Some(c) = i.call.as_mut() else { return Err("Sem chamada".into()) };
+        let id = id.map(str::to_string).or_else(|| i.active_call.clone()).ok_or("Sem chamada")?;
+        if let Some(active) = i.active_call.clone() {
+            if active != id { self.set_held(&mut i, &active, true)?; }
+        }
+        i.active_call = Some(id.clone());
+        let c = i.calls.get_mut(&id).ok_or("Sem chamada")?;
         if !c.incoming || c.established { return Ok(()); }
         let (inv, src) = c.invite.clone().ok_or("Sem INVITE")?;
         let rtp = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
@@ -538,13 +577,24 @@ impl Engine {
         let tag = c.local_tag.clone();
         let peer = c.peer.clone();
         self.respond(&inv, src, 200, "OK", Some(&tag), Some(body));
-        (self.emit)("sip-call", json!({"state": "active", "peer": peer}));
+        (self.emit)("sip-call", json!({"id": id, "state": "active", "peer": peer}));
         Ok(())
     }
 
-    pub fn hangup(&self) {
+    pub fn resume(&self, id: &str) -> Result<(), String> {
         let mut i = self.inner.lock().unwrap();
-        let Some(c) = i.call.as_mut() else { return };
+        if !i.calls.contains_key(id) { return Err("Chamada não encontrada".into()); }
+        if let Some(active) = i.active_call.clone() {
+            if active != id { self.set_held(&mut i, &active, true)?; }
+        }
+        i.active_call = Some(id.to_string());
+        self.set_held(&mut i, id, false)
+    }
+
+    pub fn hangup(&self, id: Option<&str>) {
+        let mut i = self.inner.lock().unwrap();
+        let Some(id) = id.map(str::to_string).or_else(|| i.active_call.clone()) else { return };
+        let Some(c) = i.calls.get_mut(&id) else { return };
         if c.established {
             c.cseq += 1;
             let bye = OutReq {
@@ -560,22 +610,24 @@ impl Engine {
             let key = format!("{} INVITE", c.call_id);
             if let Some(inv) = i.pending.get(&key).cloned() { self.send_cancel(&inv); }
         }
-        let c = i.call.take().unwrap();
-        if !c.service { (self.emit)("sip-call", json!({"state": "ended", "peer": c.peer})); }
+        let c = i.calls.remove(&id).unwrap();
+        if i.active_call.as_deref() == Some(id.as_str()) { i.active_call = None; }
+        if !c.service { (self.emit)("sip-call", json!({"id": id, "state": "ended", "peer": c.peer})); }
     }
 
     pub fn dtmf(&self, d: char) {
-        if let Some(m) = self.inner.lock().unwrap().call.as_ref().and_then(|c| c.media.as_ref()) { m.dtmf(d); }
+        let i = self.inner.lock().unwrap();
+        if let Some(m) = i.active_call.as_ref().and_then(|id| i.calls.get(id)).and_then(|c| c.media.as_ref()) { m.dtmf(d); }
     }
 
     /// Disca um código de serviço (*78/*79) sem mostrar chamada na tela e desliga após alguns segundos.
     pub fn service_code(self: &Arc<Self>, code: &str) -> Result<(), String> {
-        self.call(code, true)?;
+        let id = self.call(code, true)?;
         let me = self.clone();
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(3000));
-            let is_svc = me.inner.lock().unwrap().call.as_ref().map(|c| c.service).unwrap_or(false);
-            if is_svc { me.hangup(); }
+            let is_svc = me.inner.lock().unwrap().calls.get(&id).map(|c| c.service).unwrap_or(false);
+            if is_svc { me.hangup(Some(&id)); }
         });
         Ok(())
     }
