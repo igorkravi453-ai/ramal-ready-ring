@@ -669,4 +669,47 @@ mod tests {
         assert!(held.contains("a=sendonly\r\n"));
         assert!(resumed.contains("a=sendrecv\r\n"));
     }
+
+    fn test_engine() -> Engine {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let server = "127.0.0.1:5099".parse().unwrap();
+        Engine {
+            sock, server, domain: "192.168.200.11".into(),
+            cfg: Config { server: "192.168.200.11".into(), user: "2102".into(), login: "2102".into(), password: "secret".into() },
+            ip: "127.0.0.1".into(), port: 5060, emit: Box::new(|_, _| {}),
+            inner: Mutex::new(Inner {
+                pending: HashMap::new(), reg_call_id: "reg".into(), reg_tag: "tag".into(), reg_cseq: 0,
+                next_reg: Instant::now(), registered: true, subs: HashMap::new(), calls: HashMap::new(), active_call: None,
+            }),
+            running: AtomicBool::new(false), ctl: Arc::new(MediaCtl),
+        }
+    }
+
+    fn establish_outgoing(e: &Engine, id: &str) {
+        let req = e.inner.lock().unwrap().pending.get(&format!("{id} INVITE")).cloned().unwrap();
+        let body = sdp("127.0.0.1", 14000, &[0]);
+        let raw = format!("SIP/2.0 200 OK\r\nCall-ID: {id}\r\nCSeq: {} INVITE\r\nTo: <sip:2103@192.168.200.11>;tag=remote\r\nContact: <sip:2103@192.168.200.11>\r\n\r\n{body}", req.cseq);
+        e.on_response(Msg::parse(&raw).unwrap());
+    }
+
+    #[test]
+    fn second_call_holds_first_and_tab_resume_switches_audio() {
+        let e = test_engine();
+        let first = e.call("2103", false).unwrap();
+        establish_outgoing(&e, &first);
+        let second = e.call("2104", false).unwrap();
+        establish_outgoing(&e, &second);
+        {
+            let i = e.inner.lock().unwrap();
+            assert_eq!(i.calls.len(), 2);
+            assert!(i.calls[&first].held);
+            assert!(!i.calls[&second].held);
+            assert_eq!(i.active_call.as_deref(), Some(second.as_str()));
+        }
+        e.resume(&first).unwrap();
+        let i = e.inner.lock().unwrap();
+        assert!(!i.calls[&first].held);
+        assert!(i.calls[&second].held);
+        assert_eq!(i.active_call.as_deref(), Some(first.as_str()));
+    }
 }
