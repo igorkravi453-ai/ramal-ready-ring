@@ -85,6 +85,7 @@ function Softphone() {
   const uaRef = useRef<any>(null);
   const sessionsRef = useRef<Record<string, any>>({});
   const callsRef = useRef<UiCall[]>([]);
+  const cfgRef = useRef<Cfg>(EMPTY);
   const presRef = useRef<Record<string, Presence>>({});
   const selectedIdRef = useRef<string | null>(null);
   const presSinceRef = useRef<Record<string, number>>({});
@@ -93,6 +94,7 @@ function Softphone() {
   const dndRef = useRef(dnd);
   autoRef.current = autoAnswer;
   dndRef.current = dnd;
+  cfgRef.current = cfg;
   selectedIdRef.current = selectedId;
 
   const selected = calls.find((c) => c.id === selectedId) || null;
@@ -128,6 +130,12 @@ function Softphone() {
     setPres(presRef.current);
   }
 
+  function presenceFromBody(ext: string, body: string) {
+    const own = ext === cfgRef.current.login || (!!cfgRef.current.user && ext === cfgRef.current.user);
+    const inCall = own && callsRef.current.some((c) => c.state === "calling" || c.state === "active");
+    return parsePresence(body, inCall ? "busy" : presRef.current[ext] || "unknown");
+  }
+
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
   useEffect(() => {
     if (!isNative()) return;
@@ -147,7 +155,7 @@ function Softphone() {
       }),
       nListen<{ ext: string; body?: string; state?: Presence }>("sip-presence", (p) => {
         if (p.state) updPres(p.ext, p.state);
-        else if (p.body) updPres(p.ext, parsePresence(p.body, presRef.current[p.ext] || "unknown"));
+        else if (p.body) updPres(p.ext, presenceFromBody(p.ext, p.body));
       }),
     ];
     return () => { offs.forEach((o) => o.then((f) => f())); };
@@ -186,7 +194,7 @@ function Softphone() {
       if (subs[c.ext] || !ua) continue;
       try {
         const sub = ua.subscribe(`sip:${c.ext}@${cfg.domain}`, "dialog", "application/dialog-info+xml", { expires: 600 });
-        sub.on("notify", (_f: boolean, _req: any, body?: string) => updPres(c.ext, parsePresence(body || "", presRef.current[c.ext] || "unknown")));
+        sub.on("notify", (_f: boolean, _req: any, body?: string) => updPres(c.ext, presenceFromBody(c.ext, body || "")));
         sub.on("terminated", () => { delete subs[c.ext]; updPres(c.ext, "offline"); });
         sub.subscribe();
         subs[c.ext] = sub;

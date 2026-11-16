@@ -662,4 +662,11 @@ mod tests {
         assert_eq!(a.to_string(), "192.168.200.11:12000");
         assert_eq!(pt, 8);
     }
+    #[test]
+    fn hold_and_resume_use_sdp_directions() {
+        let held = sdp_direction("192.168.1.20", 12000, &[0], "sendonly");
+        let resumed = sdp_direction("192.168.1.20", 12000, &[0], "sendrecv");
+        assert!(held.contains("a=sendonly\r\n"));
+        assert!(resumed.contains("a=sendrecv\r\n"));
+    }
 }
