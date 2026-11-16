@@ -370,8 +370,8 @@ impl Engine {
                 }
             }
             "INVITE" => {
-                let Some(c) = i.call.as_mut() else { return };
-                if c.call_id != req.call_id { return; }
+                let is_active = i.active_call.as_deref() == Some(req.call_id.as_str());
+                let Some(c) = i.calls.get_mut(&req.call_id) else { return };
                 if (200..300).contains(&code) {
                     c.remote_tag = m.h("to").and_then(tag_of);
                     if let Some(ct) = m.h("contact") { c.target = uri_of(ct); }
