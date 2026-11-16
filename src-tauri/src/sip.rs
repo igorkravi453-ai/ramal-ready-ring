@@ -155,7 +155,7 @@ struct OutReq {
 struct Call {
     call_id: String, local_tag: String, remote_tag: Option<String>, remote_uri: String, target: String,
     cseq: u32, incoming: bool, invite: Option<(Msg, SocketAddr)>, established: bool, peer: String,
-    service: bool, cancelled: bool, media: Option<Media>, rtp: Option<UdpSocket>, local_sdp: String,
+    service: bool, cancelled: bool, held: bool, media: Option<Media>, rtp: Option<UdpSocket>, local_sdp: String,
 }
 
 struct Sub { call_id: String, from_tag: String, to_tag: Option<String>, cseq: u32, refresh: Instant }
@@ -164,7 +164,8 @@ struct Inner {
     pending: HashMap<String, OutReq>,
     reg_call_id: String, reg_tag: String, reg_cseq: u32, next_reg: Instant, registered: bool,
     subs: HashMap<String, Sub>,
-    call: Option<Call>,
+    calls: HashMap<String, Call>,
+    active_call: Option<String>,
 }
 
 pub struct Engine {
@@ -191,7 +192,7 @@ impl Engine {
             sock, server, domain, cfg, ip, port, emit, ctl, running: AtomicBool::new(true),
             inner: Mutex::new(Inner {
                 pending: HashMap::new(), reg_call_id: format!("{}@softphone", rand_hex(20)), reg_tag: rand_hex(10),
-                reg_cseq: 0, next_reg: Instant::now(), registered: false, subs: HashMap::new(), call: None,
+                reg_cseq: 0, next_reg: Instant::now(), registered: false, subs: HashMap::new(), calls: HashMap::new(), active_call: None,
             }),
         });
         (eng.emit)("sip-reg", json!({"state": "connecting"}));
@@ -203,8 +204,8 @@ impl Engine {
     }
 
     pub fn stop(&self) {
-        let has_call = self.inner.lock().unwrap().call.is_some();
-        if has_call { self.hangup(); }
+        let ids: Vec<String> = self.inner.lock().unwrap().calls.keys().cloned().collect();
+        for id in ids { self.hangup(Some(&id)); }
         let mut i = self.inner.lock().unwrap();
         let subs: Vec<String> = i.subs.keys().cloned().collect();
         for ext in subs { self.send_subscribe(&mut i, &ext, 0); }
@@ -312,7 +313,7 @@ impl Engine {
         if req.cseq != cseq { return; }
         if code < 200 {
             if method == "INVITE" {
-                if let Some(c) = i.call.as_mut() {
+                if let Some(c) = i.calls.get_mut(&req.call_id) {
                     if code == 180 || code == 183 {
                         if !c.service { (self.emit)("sip-call", json!({"state": "ringing", "peer": c.peer})); }
                         if code == 183 && c.media.is_none() { self.start_media(c, &m.body); }
@@ -329,7 +330,7 @@ impl Engine {
             let chal = m.h(if code == 401 { "www-authenticate" } else { "proxy-authenticate" }).unwrap_or("").to_string();
             req.cseq += 1; req.tries += 1; req.branch = Self::new_branch();
             if req.method == "REGISTER" { i.reg_cseq = req.cseq; }
-            if req.method == "INVITE" { if let Some(c) = i.call.as_mut() { c.cseq = req.cseq; } }
+            if req.method == "INVITE" { if let Some(c) = i.calls.get_mut(&req.call_id) { c.cseq = req.cseq; } }
             if req.method == "SUBSCRIBE" { if let Some(s) = i.subs.values_mut().find(|s| s.call_id == req.call_id) { s.cseq = req.cseq; } }
             let a = digest(&chal, &req.method, &req.ruri, &self.cfg.login, &self.cfg.password);
             let raw = self.build(&req, Some(format!("{}: {a}", if code == 401 { "Authorization" } else { "Proxy-Authorization" })));
@@ -380,14 +381,16 @@ impl Engine {
                     self.send(&raw, self.server);
                     if c.cancelled { drop(i); self.hangup(); return; }
                     if !c.service {
-                        if c.media.is_none() { self.start_media(c, &m.body); }
-                        (self.emit)("sip-call", json!({"state": "active", "peer": c.peer}));
+                        if c.media.is_some() { c.media = None; }
+                        self.start_media(c, &m.body);
+                        (self.emit)("sip-call", json!({"id": c.call_id, "state": if c.held { "held" } else { "active" }, "peer": c.peer}));
                     }
                 } else {
                     let svc = c.service;
                     let peer = c.peer.clone();
-                    i.call = None;
-                    if !svc { (self.emit)("sip-call", json!({"state": "ended", "peer": peer, "reason": code})); }
+                    i.calls.remove(&req.call_id);
+                    if i.active_call.as_deref() == Some(req.call_id.as_str()) { i.active_call = None; }
+                    if !svc { (self.emit)("sip-call", json!({"id": req.call_id, "state": "ended", "peer": peer, "reason": code})); }
                 }
             }
             _ => {}
@@ -449,7 +452,7 @@ impl Engine {
             }
             "INVITE" => {
                 let cid = m.call_id();
-                if let Some(c) = i.call.as_mut() {
+                if let Some(c) = i.calls.get_mut(&req.call_id) {
                     if c.call_id == cid {
                         // re-INVITE (espera/refresh): responde com o mesmo SDP local.
                         let (tag, body) = (c.local_tag.clone(), c.local_sdp.clone());
