@@ -1,14 +1,12 @@
-import { z } from "zod";
-
-export const AUTO_ANSWER_PIN = "1234";
+/** PIN padrão de fábrica: protege as configurações e o desligamento do atendimento automático. */
+export const DEFAULT_PIN = "1234";
 export const DND_ON_CODE = "*78";
 export const DND_OFF_CODE = "*79";
-export function canDisableAutoAnswer(pin: string) {
-  return pin === AUTO_ANSWER_PIN;
-}
-export const SUPERVISOR_PIN = "1234";
-export function canEnableSupervisor(pin: string) {
-  return pin === SUPERVISOR_PIN;
+/** Liberação de emergência das portas (faciais cadastrados). */
+export const EMERGENCY_CODE = "*2";
+export const DND_REASONS = ["Atendimento", "Alimentação (água)", "Banheiro", "Descanso"] as const;
+export function checkPin(pin: string, saved: string = DEFAULT_PIN) {
+  return pin.length > 0 && pin === saved;
 }
 
 export type Presence = "unknown" | "offline" | "idle" | "ringing" | "busy" | "dnd";
@@ -43,18 +41,20 @@ export function settlePresence(current: Presence, incoming: Presence, dndElapsed
   return incoming;
 }
 
-const passwordSchema = z.object({
-  current: z.string().min(1, "Informe a senha atual").max(128),
-  next: z.string().min(1, "Informe a nova senha").max(128, "A nova senha deve ter até 128 caracteres"),
-  confirmation: z.string().min(1, "Repita a nova senha").max(128),
-}).refine((v) => v.next === v.confirmation, { message: "As novas senhas não coincidem" });
-
-/** Valida a troca local da credencial SIP; a senha correspondente já deve existir no Issabel. */
-export function passwordChangeError(savedPassword: string, current: string, next: string, confirmation: string): string | null {
+/** Valida a troca do PIN do app (nunca altera a senha do ramal no Issabel). */
+export function pinChangeError(saved: string, current: string, next: string, confirmation: string): string | null {
   if (!current && !next && !confirmation) return null;
-  if (current !== savedPassword) return "A senha atual está incorreta";
-  const parsed = passwordSchema.safeParse({ current, next, confirmation });
-  return parsed.success ? null : parsed.error.issues[0]?.message || "Revise as senhas";
+  if (current !== saved) return "O PIN atual está incorreto";
+  if (!/^\d{4,8}$/.test(next)) return "O novo PIN deve ter de 4 a 8 números";
+  if (next !== confirmation) return "Os novos PINs não coincidem";
+  return null;
+}
+
+export type Light = "green" | "yellow" | "red";
+/** Semáforo de atendimento: até `green` operadores em ligação = verde, até `yellow` = amarelo, acima = vermelho. */
+export function trafficLight(busy: number, green = 5, yellow = 10): Light {
+  if (busy <= green) return "green";
+  return busy <= yellow ? "yellow" : "red";
 }
 
 /** Duração em mm:ss (ou h:mm:ss a partir de 1 hora). */

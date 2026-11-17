@@ -11,29 +11,33 @@ export async function nListen<T>(event: string, cb: (payload: T) => void): Promi
   return listen<T>(event, (e) => cb(e.payload));
 }
 
-let anim = 0;
-/** Redimensiona a janela do app com uma animação curta. */
-export async function animateWindowWidth(target: number) {
+/** Envia um evento para todas as janelas do app (telefone e monitoramento). */
+export async function nEmit(event: string, payload?: unknown) {
+  if (!isNative()) return;
+  const { emit } = await import("@tauri-apps/api/event");
+  await emit(event, payload);
+}
+
+/** Mantém a janela atual sempre à frente das outras. */
+export async function setOnTop(on: boolean) {
   if (!isNative()) return;
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
-  const { LogicalSize } = await import("@tauri-apps/api/dpi");
-  const win = getCurrentWindow();
-  const scale = await win.scaleFactor();
-  const size = (await win.innerSize()).toLogical(scale);
-  const from = size.width;
-  const targetHeight = target > 500 ? 560 : 540;
-  const fromHeight = size.height;
-  const id = ++anim;
-  const t0 = performance.now();
-  const dur = 260;
-  const step = async (now: number) => {
-    if (id !== anim) return;
-    const k = Math.min(1, (now - t0) / dur);
-    const e = 1 - Math.pow(1 - k, 3);
-    await win.setSize(new LogicalSize(Math.round(from + (target - from) * e), Math.round(fromHeight + (targetHeight - fromHeight) * e)));
-    if (k < 1) requestAnimationFrame(step);
-  };
-  requestAnimationFrame(step);
+  await getCurrentWindow().setAlwaysOnTop(on).catch(() => {});
+}
+
+/** Abre (ou traz para frente) a janela separada de monitoramento de operadores. */
+export async function openMonitor(onTop: boolean) {
+  if (!isNative()) return;
+  const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  const existing = await WebviewWindow.getByLabel("monitor");
+  if (existing) { await existing.setFocus(); return; }
+  new WebviewWindow("monitor", { url: "/?view=monitor", title: "Monitoramento", width: 460, height: 520, minWidth: 300, minHeight: 280, decorations: false, shadow: true, alwaysOnTop: onTop });
+}
+
+export async function closeMonitor() {
+  if (!isNative()) return;
+  const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  await (await WebviewWindow.getByLabel("monitor"))?.close();
 }
 
 /** Botões da barra de título própria (janela sem moldura do Windows). */
@@ -43,5 +47,5 @@ export async function winAction(a: "minimize" | "maximize" | "close") {
   const w = getCurrentWindow();
   if (a === "minimize") await w.minimize();
   else if (a === "maximize") await w.toggleMaximize();
-  else await w.close();
+  else { if (w.label === "main") await closeMonitor().catch(() => {}); await w.close(); }
 }
