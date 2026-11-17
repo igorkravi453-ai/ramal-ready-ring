@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Phone, PhoneOff, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, X, Plus, Trash2, ShieldCheck, PanelRightClose, PanelRightOpen, LogOut, Power, Minus, Square, Pause, Play } from "lucide-react";
 import { z } from "zod";
 import { canDisableAutoAnswer, canEnableSupervisor, parsePresence, settlePresence, passwordChangeError, DND_ON_CODE, DND_OFF_CODE, formatDuration, type Presence } from "@/lib/softphone";
+import { keyTone, incomingAlert } from "@/lib/sounds";
 import { isNative, nInvoke, nListen, animateWindowWidth, winAction } from "@/lib/native-sip";
 
 export const Route = createFileRoute("/")({
@@ -147,7 +148,7 @@ function Softphone() {
         const id = p.id || "native";
         if (p.state === "incoming") {
           if (dndRef.current) { nInvoke("sip_hangup", { callId: id }); return; }
-          upsertCall(id, p.peer, "ringing"); setSelectedId(id);
+          upsertCall(id, p.peer, "ringing"); setSelectedId(id); incomingAlert(volRef.current);
           if (autoRef.current) setTimeout(() => nInvoke("sip_answer", { callId: id }).catch(() => {}), 600);
         } else if (p.state === "calling" || p.state === "ringing") upsertCall(id, p.peer, p.state === "ringing" ? "calling" : "calling");
         else if (p.state === "active") upsertCall(id, p.peer, "active");
@@ -203,12 +204,13 @@ function Softphone() {
     }
   }, [supervisor, reg, contacts, cfg.domain]);
 
+  const volRef = useRef(volume); volRef.current = volume;
   useEffect(() => { if (audioRef.current) audioRef.current.volume = volume / 100; }, [volume]);
   useEffect(() => { if (native) nInvoke("sip_audio", { speaker: volume, mic: micVol, muted }); }, [native, volume, micVol, muted]);
   useEffect(() => { if (gainRef.current) gainRef.current.gain.value = micVol / 100; }, [micVol]);
 
   const showPanel = supervisor && panelOpen;
-  useEffect(() => { if (native) animateWindowWidth(showPanel ? 800 : 340); }, [native, showPanel]);
+  useEffect(() => { if (native) animateWindowWidth(showPanel ? 740 : 290); }, [native, showPanel]);
   function togglePanel() { const n = !panelOpen; setPanelOpen(n); localStorage.setItem("panelOpen", n ? "1" : "0"); }
 
   async function connect(c: Cfg) {
@@ -240,7 +242,7 @@ function Softphone() {
           const id = crypto.randomUUID();
           const active = callsRef.current.find((c) => c.id === selectedIdRef.current && c.state === "active");
           if (active) sessionsRef.current[active.id]?.hold();
-          upsertCall(id, s.remote_identity?.uri?.user || "Desconhecido", "ringing"); setSelectedId(id);
+          upsertCall(id, s.remote_identity?.uri?.user || "Desconhecido", "ringing"); setSelectedId(id); incomingAlert(volRef.current);
           bind(s, id);
           if (autoRef.current) setTimeout(() => answer(id), 600);
         }
@@ -326,6 +328,7 @@ function Softphone() {
     muted ? s.unmute() : s.mute(); setMuted(!muted);
   }
   function press(k: string) {
+    keyTone(k, volume);
     if (callState === "active" && !dialing) { if (native) nInvoke("sip_dtmf", { digit: k }); else if (selectedId) sessionsRef.current[selectedId]?.sendDTMF(k); }
     else setNumber((n) => (n + k).slice(0, 32));
   }
@@ -390,10 +393,10 @@ function Softphone() {
   return (
     <div className={`flex flex-col bg-background ${native ? "h-screen overflow-hidden" : "min-h-screen"}`}>
       {native && <TitleBar title={`Softphone${cfg.login ? ` · ${cfg.user || cfg.login}` : ""}`} />}
-      <main className={`flex flex-1 justify-center overflow-y-auto ${native ? "items-start p-2" : "items-center p-4"}`}>
+      <main className={`flex flex-1 justify-center overflow-y-auto ${native ? "items-start p-1.5" : "items-center p-4"}`}>
         <audio ref={audioRef} autoPlay />
-        <div className={supervisor ? `flex w-full flex-col gap-3 transition-[max-width] duration-300 lg:flex-row lg:items-start ${showPanel ? "max-w-[780px]" : "max-w-[320px]"}` : "contents"}>
-          <div className="relative w-full max-w-[320px] shrink-0 overflow-hidden rounded-[2rem] border border-border/50 bg-card bg-[radial-gradient(120%_60%_at_50%_0%,color-mix(in_oklch,var(--primary)_10%,transparent),transparent)] p-4 shadow-[var(--shadow-phone)]">
+        <div className={supervisor ? `flex w-full flex-col gap-3 transition-[max-width] duration-300 lg:flex-row lg:items-start ${showPanel ? "max-w-[730px]" : "max-w-[280px]"}` : "contents"}>
+          <div className="relative w-full max-w-[280px] shrink-0 overflow-hidden rounded-3xl border border-border/50 bg-card bg-[radial-gradient(120%_60%_at_50%_0%,color-mix(in_oklch,var(--primary)_10%,transparent),transparent)] p-3 shadow-[var(--shadow-phone)]"> 
             <header className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
               <div className="min-w-0">
                 <p className="truncate font-display text-base font-semibold text-foreground">{cfg.user || cfg.login || "Sem conta"}</p>
@@ -419,7 +422,7 @@ function Softphone() {
                 <button onClick={toggleDnd} disabled={calls.length > 0} className="rounded-md bg-destructive px-2 py-1 text-[10px] font-medium text-destructive-foreground disabled:opacity-40">Sair do DND</button>
               </div>
             )}
-            <div className="mt-3 grid grid-cols-2 gap-2">
+            <div className="mt-2 grid grid-cols-2 gap-2">
               <Toggle on={dnd} onClick={toggleDnd} disabled={calls.length > 0 || reg !== "registered"} icon={<Moon size={14} />} label="DND" tone="destructive" />
               <Toggle on={autoAnswer} onClick={toggleAuto} icon={<Zap size={14} />} label="Atend. auto" tone="primary" />
             </div>
@@ -441,11 +444,11 @@ function Softphone() {
               </div>
             )}
 
-            <div className="mt-3 flex min-h-[58px] flex-col items-center justify-center">
+            <div className="mt-2 flex min-h-[44px] flex-col items-center justify-center">
               {selected && !dialing && <div className="mb-1 text-center"><p className="max-w-[270px] truncate font-display text-xl text-foreground">{selected.peer}</p><p className={`text-[11px] ${callState === "held" ? "text-warning" : "text-primary"}`}>{CALL_LABEL[callState as CallStatus]}</p></div>}
               <input value={number} maxLength={32} onChange={(e) => setNumber(e.target.value.replace(/[^0-9*#+]/g, ""))} onKeyDown={(e) => e.key === "Enter" && call()}
                 placeholder={dialing ? "Número do apto / ramal" : selected ? "" : "Digite o número"} aria-label={dialing ? "Número da nova linha" : "Número"} readOnly={!!selected && !dialing}
-                className={`w-full bg-transparent text-center font-display tracking-wider text-foreground outline-none placeholder:text-xs placeholder:text-muted-foreground ${selected && !dialing ? "h-6 text-base" : "h-10 text-2xl"}`} />
+                className={`w-full bg-transparent text-center font-display tracking-wider text-foreground outline-none placeholder:text-xs placeholder:text-muted-foreground ${selected && !dialing ? "h-6 text-base" : "h-8 text-xl"}`} />
               {selected && !dialing && (callState === "active" || callState === "held") && (
                 <div className="mt-1 flex gap-2">
                   {callState === "active"
@@ -456,38 +459,38 @@ function Softphone() {
               )}
             </div>
 
-            <div className="mt-3 grid grid-cols-3 gap-x-3 gap-y-2 px-1">
+            <div className="mt-2 grid grid-cols-3 gap-x-2 gap-y-1.5 px-2">
               {KEYS.map(([k, sub]) => (
-                <button key={k} onClick={() => press(k)} className="mx-auto flex h-14 w-14 flex-col items-center justify-center rounded-full bg-secondary/70 text-foreground ring-1 ring-border/40 transition active:scale-90 active:bg-primary/20 hover:bg-accent">
-                  <span className="font-display text-xl leading-none">{k}</span><span className="mt-0.5 text-[8px] leading-none tracking-widest text-muted-foreground">{sub}</span>
+                <button key={k} onClick={() => press(k)} className="mx-auto flex h-11 w-11 flex-col items-center justify-center rounded-full bg-secondary/70 text-foreground ring-1 ring-border/40 transition active:scale-90 active:bg-primary/20 hover:bg-accent">
+                  <span className="font-display text-lg leading-none">{k}</span><span className="mt-0.5 text-[8px] leading-none tracking-widest text-muted-foreground">{sub}</span>
                 </button>
               ))}
             </div>
 
-            <div className="mt-4 flex min-h-[52px] items-center justify-center gap-3">
+            <div className="mt-2 flex min-h-[44px] items-center justify-center gap-3">
               <button aria-label="Mudo" onClick={toggleMute} disabled={callState !== "active"} className="rounded-full p-2.5 text-muted-foreground disabled:opacity-30 hover:bg-secondary">{muted ? <MicOff size={19} /> : <Mic size={19} />}</button>
               {callState === "ringing" ? (
                 <div className="flex gap-3">
-                  <button aria-label="Atender" onClick={() => answer()} className="flex h-12 w-12 items-center justify-center rounded-full bg-success text-success-foreground"><Phone size={20} /></button>
-                  <button aria-label="Recusar" onClick={() => hangup()} className="flex h-12 w-12 items-center justify-center rounded-full bg-destructive text-destructive-foreground"><PhoneOff size={20} /></button>
+                  <button aria-label="Atender" onClick={() => answer()} className="flex h-10 w-10 items-center justify-center rounded-full bg-success text-success-foreground"><Phone size={17} /></button>
+                  <button aria-label="Recusar" onClick={() => hangup()} className="flex h-10 w-10 items-center justify-center rounded-full bg-destructive text-destructive-foreground"><PhoneOff size={17} /></button>
                 </div>
               ) : (
                 <>
-                  {selected && <button aria-label="Desligar" onClick={() => hangup()} className="flex h-12 w-12 items-center justify-center rounded-full bg-destructive text-destructive-foreground transition active:scale-95"><PhoneOff size={20} /></button>}
-                  <button aria-label={selected ? "Nova ligação" : "Ligar"} title={selected ? "Nova ligação: a atual entra em espera" : "Ligar"} onClick={() => call()} disabled={reg !== "registered" || !number || calls.length >= 4} className="flex h-12 w-12 items-center justify-center rounded-full bg-success text-success-foreground shadow-lg transition active:scale-95 disabled:opacity-40"><Phone size={20} /></button>
+                  {selected && <button aria-label="Desligar" onClick={() => hangup()} className="flex h-10 w-10 items-center justify-center rounded-full bg-destructive text-destructive-foreground transition active:scale-95"><PhoneOff size={17} /></button>}
+                  <button aria-label={selected ? "Nova ligação" : "Ligar"} title={selected ? "Nova ligação: a atual entra em espera" : "Ligar"} onClick={() => call()} disabled={reg !== "registered" || !number || calls.length >= 4} className="flex h-10 w-10 items-center justify-center rounded-full bg-success text-success-foreground shadow-lg transition active:scale-95 disabled:opacity-40"><Phone size={17} /></button>
                 </>
               )}
               <button aria-label="Apagar" onClick={() => setNumber((n) => n.slice(0, -1))} className="rounded-full p-2.5 text-muted-foreground hover:bg-secondary"><Delete size={19} /></button>
             </div>
 
-            <div className="mt-4 flex items-center gap-2 text-muted-foreground">
+            <div className="mt-2 flex items-center gap-2 text-muted-foreground">
               <Volume2 size={15} aria-label="Alto-falante" /><input type="range" min={0} max={100} value={volume} onChange={(e) => setVolume(+e.target.value)} className="w-full accent-[var(--primary)]" aria-label="Volume" /><span className="w-7 text-right text-[10px]">{volume}</span>
             </div>
             <div className="mt-2 flex items-center gap-2 text-muted-foreground">
               <Mic size={15} /><input type="range" min={0} max={200} value={micVol} onChange={(e) => setMicVol(+e.target.value)} className="w-full accent-[var(--primary)]" aria-label="Volume do microfone" /><span className="w-7 text-right text-[10px]">{micVol}</span>
             </div>
             {log && <p className="mt-2 text-center text-[11px] text-destructive">{log}</p>}
-            <button onClick={endShift} disabled={calls.length > 0} className="mt-4 flex w-full items-center justify-center gap-2 rounded-full border border-border/60 py-1.5 text-xs text-muted-foreground transition hover:border-destructive/60 hover:text-destructive disabled:opacity-40"><LogOut size={13} /> Encerrar plantão</button>
+            <button onClick={endShift} disabled={calls.length > 0} className="mt-2 flex w-full items-center justify-center gap-2 rounded-full border border-border/60 py-1.5 text-xs text-muted-foreground transition hover:border-destructive/60 hover:text-destructive disabled:opacity-40"><LogOut size={13} /> Encerrar plantão</button>
             {offDuty && (
               <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-card/95 p-5 text-center backdrop-blur">
                 <span className="flex h-14 w-14 items-center justify-center rounded-full bg-secondary text-muted-foreground"><Power size={25} /></span>
