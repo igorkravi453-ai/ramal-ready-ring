@@ -592,6 +592,13 @@ impl Engine {
         self.set_held(&mut i, id, false)
     }
 
+    pub fn hold(&self, id: &str) -> Result<(), String> {
+        let mut i = self.inner.lock().unwrap();
+        if !i.calls.contains_key(id) { return Err("Chamada não encontrada".into()); }
+        if i.active_call.as_deref() == Some(id) { i.active_call = None; }
+        self.set_held(&mut i, id, true)
+    }
+
     pub fn hangup(&self, id: Option<&str>) {
         let mut i = self.inner.lock().unwrap();
         let Some(id) = id.map(str::to_string).or_else(|| i.active_call.clone()) else { return };

@@ -35,6 +35,8 @@ fn sip_answer(s: State<App>, call_id: Option<String>) -> Result<(), String> { en
 #[tauri::command]
 fn sip_resume(s: State<App>, call_id: String) -> Result<(), String> { eng(&s)?.resume(&call_id) }
 #[tauri::command]
+fn sip_hold(s: State<App>, call_id: String) -> Result<(), String> { eng(&s)?.hold(&call_id) }
+#[tauri::command]
 fn sip_hangup(s: State<App>, call_id: Option<String>) { if let Ok(e) = eng(&s) { e.hangup(call_id.as_deref()); } }
 #[tauri::command]
 fn sip_dtmf(s: State<App>, digit: String) -> Result<(), String> { if let Some(d) = digit.chars().next() { eng(&s)?.dtmf(d); } Ok(()) }
@@ -53,7 +55,7 @@ fn main() {
     tauri::Builder::default()
         .manage(App { engine: Mutex::new(None), ctl: Arc::new(MediaCtl::new()) })
         .invoke_handler(tauri::generate_handler![
-            sip_register, sip_unregister, sip_call, sip_answer, sip_resume, sip_hangup, sip_dtmf, sip_service, sip_subscribe, sip_audio
+            sip_register, sip_unregister, sip_call, sip_answer, sip_resume, sip_hold, sip_hangup, sip_dtmf, sip_service, sip_subscribe, sip_audio
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o Softphone");

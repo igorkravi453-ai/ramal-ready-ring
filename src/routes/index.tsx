@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { Phone, PhoneOff, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, X, Plus, Trash2, ShieldCheck, PanelRightClose, PanelRightOpen, LogOut, Power, Minus, Square, Pause } from "lucide-react";
+import { Phone, PhoneOff, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, X, Plus, Trash2, ShieldCheck, PanelRightClose, PanelRightOpen, LogOut, Power, Minus, Square, Pause, Play } from "lucide-react";
 import { z } from "zod";
 import { canDisableAutoAnswer, canEnableSupervisor, parsePresence, settlePresence, passwordChangeError, DND_ON_CODE, DND_OFF_CODE, formatDuration, type Presence } from "@/lib/softphone";
 import { isNative, nInvoke, nListen, animateWindowWidth, winAction } from "@/lib/native-sip";
@@ -55,6 +55,7 @@ function Softphone() {
   const [number, setNumber] = useState("");
   const [calls, setCalls] = useState<UiCall[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [dialing, setDialing] = useState(false);
   const [volume, setVolume] = useState(80);
   const [muted, setMuted] = useState(false);
   const [micVol, setMicVol] = useState(100);
@@ -113,7 +114,7 @@ function Softphone() {
     const next = callsRef.current.filter((c) => c.id !== id);
     storeCalls(next);
     delete sessionsRef.current[id];
-    setSelectedId((cur) => cur === id ? next[0]?.id || null : cur);
+    setSelectedId((cur) => cur === id ? (next.find((c) => c.state === "held") || next[0])?.id || null : cur);
     setMuted(false);
   }
   function updPres(ext: string, incoming: Presence) {
@@ -281,7 +282,7 @@ function Softphone() {
     target = target.trim();
     if (!target || target.length > 32 || callsRef.current.length >= 4 || reg !== "registered") return;
     if (native) {
-      try { const id = await nInvoke<string>("sip_call", { target }); setSelectedId(id); setNumber(""); }
+      try { const id = await nInvoke<string>("sip_call", { target }); setSelectedId(id); setNumber(""); setDialing(false); }
       catch (e) { setLog(String(e)); }
       return;
     }
@@ -292,10 +293,21 @@ function Softphone() {
     upsertCall(id, target, "calling"); setSelectedId(id);
     const ms = await micStream().catch(() => undefined);
     const s = uaRef.current.call(`sip:${target}@${cfg.domain}`, ms ? { mediaStream: ms } : { mediaConstraints: { audio: true, video: false } });
-    bind(s, id); setNumber("");
+    bind(s, id); setNumber(""); setDialing(false);
+  }
+  function holdCall(id = selectedId) {
+    if (!id) return;
+    if (native) { nInvoke("sip_hold", { callId: id }).catch((e) => setLog(String(e))); return; }
+    sessionsRef.current[id]?.hold();
+  }
+  function newLine() {
+    if (callsRef.current.length >= 4) return;
+    const active = callsRef.current.find((c) => c.state === "active");
+    if (active) holdCall(active.id);
+    setNumber(""); setDialing(true);
   }
   function resumeCall(id: string) {
-    setSelectedId(id);
+    setDialing(false); setSelectedId(id);
     if (callsRef.current.find((c) => c.id === id)?.state !== "held" && id === selectedId) return;
     if (native) { nInvoke("sip_resume", { callId: id }).catch((e) => setLog(String(e))); return; }
     const active = callsRef.current.find((c) => c.id === selectedId && c.state === "active" && c.id !== id);
@@ -314,7 +326,7 @@ function Softphone() {
     muted ? s.unmute() : s.mute(); setMuted(!muted);
   }
   function press(k: string) {
-    if (callState === "active") { if (native) nInvoke("sip_dtmf", { digit: k }); else if (selectedId) sessionsRef.current[selectedId]?.sendDTMF(k); }
+    if (callState === "active" && !dialing) { if (native) nInvoke("sip_dtmf", { digit: k }); else if (selectedId) sessionsRef.current[selectedId]?.sendDTMF(k); }
     else setNumber((n) => (n + k).slice(0, 32));
   }
   function applyDnd(next: boolean) {
@@ -381,7 +393,7 @@ function Softphone() {
       <main className={`flex flex-1 justify-center overflow-y-auto ${native ? "items-start p-2" : "items-center p-4"}`}>
         <audio ref={audioRef} autoPlay />
         <div className={supervisor ? `flex w-full flex-col gap-3 transition-[max-width] duration-300 lg:flex-row lg:items-start ${showPanel ? "max-w-[780px]" : "max-w-[320px]"}` : "contents"}>
-          <div className="relative w-full max-w-[320px] shrink-0 overflow-hidden rounded-3xl border border-border bg-card p-4 shadow-[var(--shadow-phone)]">
+          <div className="relative w-full max-w-[320px] shrink-0 overflow-hidden rounded-[2rem] border border-border/50 bg-card bg-[radial-gradient(120%_60%_at_50%_0%,color-mix(in_oklch,var(--primary)_10%,transparent),transparent)] p-4 shadow-[var(--shadow-phone)]">
             <header className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
               <div className="min-w-0">
                 <p className="truncate font-display text-base font-semibold text-foreground">{cfg.user || cfg.login || "Sem conta"}</p>
@@ -413,26 +425,40 @@ function Softphone() {
             </div>
 
             {calls.length > 0 && (
-              <div className="mt-3 flex gap-1 overflow-x-auto pb-1" aria-label="Chamadas em andamento">
-                {calls.map((c) => (
-                  <button key={c.id} onClick={() => resumeCall(c.id)} className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border px-2 py-1.5 text-left text-[11px] ${c.id === selectedId ? "border-primary/50 bg-primary/10 text-primary" : "border-border bg-secondary/50 text-muted-foreground"}`} title={c.state === "held" ? `Retomar ${c.peer}` : c.peer}>
-                    {c.state === "held" ? <Pause size={11} className="shrink-0" /> : <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${c.state === "active" ? "bg-success" : "bg-warning animate-pulse"}`} />}
-                    <span className="truncate">{c.peer}</span>
+              <div className="mt-3 flex gap-1.5 rounded-2xl bg-background/60 p-1" aria-label="Linhas">
+                {calls.map((c, n) => (
+                  <button key={c.id} onClick={() => resumeCall(c.id)} className={`flex min-w-0 flex-1 flex-col rounded-xl px-2 py-1.5 text-left transition ${c.id === selectedId && !dialing ? "bg-card text-foreground shadow-md ring-1 ring-primary/40" : "text-muted-foreground hover:bg-card/60"}`} title={c.state === "held" ? `Retomar ${c.peer}` : c.peer}>
+                    <span className="flex items-center gap-1 text-[9px] uppercase tracking-wider">
+                      {c.state === "held" ? <Pause size={9} className="text-warning" /> : <span className={`h-1.5 w-1.5 rounded-full ${c.state === "active" ? "bg-success" : "bg-warning animate-pulse"}`} />}
+                      Linha {n + 1}
+                    </span>
+                    <span className="truncate font-display text-xs">{c.peer}</span>
                   </button>
                 ))}
+                {calls.length < 4 && (
+                  <button onClick={newLine} aria-label="Nova linha" title="Nova linha (a atual entra em espera)" className={`flex shrink-0 items-center gap-1 rounded-xl px-2.5 text-[11px] font-medium transition ${dialing ? "bg-primary text-primary-foreground" : "text-primary hover:bg-primary/10"}`}><Plus size={13} />{dialing ? `Linha ${calls.length + 1}` : "Nova"}</button>
+                )}
               </div>
             )}
 
             <div className="mt-3 flex min-h-[58px] flex-col items-center justify-center">
-              {selected && <div className="mb-1 text-center"><p className="max-w-[270px] truncate font-display text-xl text-foreground">{selected.peer}</p><p className={`text-[11px] ${callState === "held" ? "text-warning" : "text-primary"}`}>{CALL_LABEL[callState as CallStatus]}</p></div>}
+              {selected && !dialing && <div className="mb-1 text-center"><p className="max-w-[270px] truncate font-display text-xl text-foreground">{selected.peer}</p><p className={`text-[11px] ${callState === "held" ? "text-warning" : "text-primary"}`}>{CALL_LABEL[callState as CallStatus]}</p></div>}
               <input value={number} maxLength={32} onChange={(e) => setNumber(e.target.value.replace(/[^0-9*#+]/g, ""))} onKeyDown={(e) => e.key === "Enter" && call()}
-                placeholder={selected ? "Nova ligação (atual em espera)" : "Digite o número"} aria-label={selected ? "Novo número" : "Número"}
-                className={`w-full bg-transparent text-center font-display tracking-wider text-foreground outline-none placeholder:text-xs placeholder:text-muted-foreground ${selected ? "h-7 text-lg" : "h-10 text-2xl"}`} />
+                placeholder={dialing ? "Número do apto / ramal" : selected ? "" : "Digite o número"} aria-label={dialing ? "Número da nova linha" : "Número"} readOnly={!!selected && !dialing}
+                className={`w-full bg-transparent text-center font-display tracking-wider text-foreground outline-none placeholder:text-xs placeholder:text-muted-foreground ${selected && !dialing ? "h-6 text-base" : "h-10 text-2xl"}`} />
+              {selected && !dialing && (callState === "active" || callState === "held") && (
+                <div className="mt-1 flex gap-2">
+                  {callState === "active"
+                    ? <button onClick={() => holdCall()} className="flex items-center gap-1 rounded-full bg-warning/15 px-3 py-1 text-[11px] font-medium text-warning hover:bg-warning/25"><Pause size={12} />Espera</button>
+                    : <button onClick={() => resumeCall(selected.id)} className="flex items-center gap-1 rounded-full bg-success/15 px-3 py-1 text-[11px] font-medium text-success hover:bg-success/25"><Play size={12} />Retomar</button>}
+                  {calls.length < 4 && <button onClick={newLine} className="flex items-center gap-1 rounded-full bg-primary/15 px-3 py-1 text-[11px] font-medium text-primary hover:bg-primary/25"><Plus size={12} />Nova linha</button>}
+                </div>
+              )}
             </div>
 
-            <div className="mt-3 grid grid-cols-3 gap-2">
+            <div className="mt-3 grid grid-cols-3 gap-x-3 gap-y-2 px-1">
               {KEYS.map(([k, sub]) => (
-                <button key={k} onClick={() => press(k)} className="flex h-12 flex-col items-center justify-center rounded-xl bg-secondary text-foreground transition active:scale-95 hover:bg-accent">
+                <button key={k} onClick={() => press(k)} className="mx-auto flex h-14 w-14 flex-col items-center justify-center rounded-full bg-secondary/70 text-foreground ring-1 ring-border/40 transition active:scale-90 active:bg-primary/20 hover:bg-accent">
                   <span className="font-display text-xl leading-none">{k}</span><span className="mt-0.5 text-[8px] leading-none tracking-widest text-muted-foreground">{sub}</span>
                 </button>
               ))}
@@ -461,7 +487,7 @@ function Softphone() {
               <Mic size={15} /><input type="range" min={0} max={200} value={micVol} onChange={(e) => setMicVol(+e.target.value)} className="w-full accent-[var(--primary)]" aria-label="Volume do microfone" /><span className="w-7 text-right text-[10px]">{micVol}</span>
             </div>
             {log && <p className="mt-2 text-center text-[11px] text-destructive">{log}</p>}
-            <button onClick={endShift} disabled={calls.length > 0} className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg border border-border py-1.5 text-xs text-muted-foreground transition hover:border-destructive/60 hover:text-destructive disabled:opacity-40"><LogOut size={13} /> Encerrar plantão</button>
+            <button onClick={endShift} disabled={calls.length > 0} className="mt-4 flex w-full items-center justify-center gap-2 rounded-full border border-border/60 py-1.5 text-xs text-muted-foreground transition hover:border-destructive/60 hover:text-destructive disabled:opacity-40"><LogOut size={13} /> Encerrar plantão</button>
             {offDuty && (
               <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-card/95 p-5 text-center backdrop-blur">
                 <span className="flex h-14 w-14 items-center justify-center rounded-full bg-secondary text-muted-foreground"><Power size={25} /></span>
