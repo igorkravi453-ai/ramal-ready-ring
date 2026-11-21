@@ -2,15 +2,18 @@
 // App desktop: motor SIP nativo (UDP 5060 + RTP G.711) exposto como comandos Tauri.
 mod media;
 mod sip;
+mod telemetry;
 
 use media::MediaCtl;
 use sip::{Config, Engine};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, State};
+use telemetry::Telemetry;
 
 struct App {
     engine: Mutex<Option<Arc<Engine>>>,
+    telemetry: Mutex<Option<Arc<Telemetry>>>,
     ctl: Arc<MediaCtl>,
 }
 
@@ -27,7 +30,10 @@ fn sip_register(app: AppHandle, s: State<App>, server: String, user: String, log
     Ok(())
 }
 #[tauri::command]
-fn sip_unregister(s: State<App>) { if let Some(e) = s.engine.lock().unwrap().take() { e.stop(); } }
+fn sip_unregister(s: State<App>) {
+    if let Some(e) = s.engine.lock().unwrap().take() { e.stop(); }
+    if let Some(t) = s.telemetry.lock().unwrap().as_ref() { t.publish("offline", "", 0); }
+}
 #[tauri::command]
 fn sip_call(s: State<App>, target: String) -> Result<String, String> { eng(&s)?.call(&target, false) }
 #[tauri::command]
@@ -51,11 +57,26 @@ fn sip_audio(s: State<App>, speaker: u32, mic: u32, muted: bool) {
     s.ctl.muted.store(muted, Ordering::Relaxed);
 }
 
+#[tauri::command]
+fn telemetry_configure(app: AppHandle, s: State<App>, ext: String, name: String, peers: Vec<String>) -> Result<(), String> {
+    if let Some(old) = s.telemetry.lock().unwrap().take() { old.stop(); }
+    let emit_app = app.clone();
+    let t = Telemetry::start(ext, name, peers, Box::new(move |ev, payload| { let _ = emit_app.emit(ev, payload); }))?;
+    *s.telemetry.lock().unwrap() = Some(t);
+    Ok(())
+}
+
+#[tauri::command]
+fn telemetry_publish(s: State<App>, state: String, reason: String, since: u64) {
+    if let Some(t) = s.telemetry.lock().unwrap().as_ref() { t.publish(&state, &reason, since); }
+}
+
 fn main() {
     tauri::Builder::default()
-        .manage(App { engine: Mutex::new(None), ctl: Arc::new(MediaCtl::new()) })
+        .manage(App { engine: Mutex::new(None), telemetry: Mutex::new(None), ctl: Arc::new(MediaCtl::new()) })
         .invoke_handler(tauri::generate_handler![
-            sip_register, sip_unregister, sip_call, sip_answer, sip_resume, sip_hold, sip_hangup, sip_dtmf, sip_service, sip_subscribe, sip_audio
+            sip_register, sip_unregister, sip_call, sip_answer, sip_resume, sip_hold, sip_hangup, sip_dtmf, sip_service, sip_subscribe, sip_audio,
+            telemetry_configure, telemetry_publish
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o Softphone");

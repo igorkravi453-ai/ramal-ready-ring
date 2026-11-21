@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { checkPin, parsePresence, settlePresence, pinChangeError, trafficLight, DND_NOTIFY_GRACE_MS, EMERGENCY_CODE } from "@/lib/softphone";
-import { formatDuration } from "@/lib/softphone";
+import { formatDuration, addHistory, connectHistory, finishHistory, historyNumber, freshTelemetry, HISTORY_LIMIT, TELEMETRY_PORT, DND_OFF_CODE, type HistoryEntry, type TelemetryPresence } from "@/lib/softphone";
 describe("app PIN", () => {
   it("factory PIN is 1234", () => expect(checkPin("1234")).toBe(true));
   it("rejects other PINs", () => expect(checkPin("0000")).toBe(false));
@@ -40,4 +40,34 @@ describe("emergency release", () => {
 describe("formatDuration", () => {
   it("minutos e segundos", () => expect(formatDuration(454_000)).toBe("07:34"));
   it("com horas", () => expect(formatDuration(3_725_000)).toBe("1:02:05"));
+});
+
+describe("histórico de chamadas", () => {
+  const entry = (n: number): HistoryEntry => ({ id: `h${n}`, callId: `c${n}`, peer: `${2100 + n}`, direction: "outgoing", startedAt: n, connectedAt: null, endedAt: null });
+  it("mantém somente as 50 mais recentes", () => {
+    let list: HistoryEntry[] = [];
+    for (let n = 0; n < 60; n++) list = addHistory(list, entry(n));
+    expect(list).toHaveLength(50);
+    expect(HISTORY_LIMIT).toBe(50);
+    expect(list[0]?.callId).toBe("c59");
+    expect(list.some((item) => item.callId === "c0")).toBe(false);
+  });
+  it("registra conexão e duração sem duplicar a chamada", () => {
+    const connected = connectHistory(addHistory([], entry(1)), "c1", 1_000);
+    const finished = finishHistory(connected, "c1", 61_000);
+    expect(finished).toHaveLength(1);
+    expect(finished[0]?.connectedAt).toBe(1_000);
+    expect(finished[0]?.endedAt).toBe(61_000);
+  });
+  it("redisca o ramal de uma chamada recebida com nome", () => expect(historyNumber("Apto 101 (2103)")).toBe("2103"));
+});
+
+describe("telemetria local", () => {
+  const item: TelemetryPresence = { ext: "2102", name: "Igor", state: "dnd", reason: "Banheiro", since: 900, receivedAt: 1_000 };
+  it("usa a porta UDP 50610", () => expect(TELEMETRY_PORT).toBe(50610));
+  it("aceita pacote fresco e expira após 20 segundos", () => {
+    expect(freshTelemetry(item, 20_999)).toBe(true);
+    expect(freshTelemetry(item, 21_000)).toBe(false);
+  });
+  it("saída do DND continua usando *79", () => expect(DND_OFF_CODE).toBe("*79"));
 });

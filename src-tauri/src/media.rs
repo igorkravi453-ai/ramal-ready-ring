@@ -1,6 +1,6 @@
 // Áudio RTP nativo: G.711 (PCMU/PCMA) + DTMF RFC 2833, captura/reprodução via cpal.
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, Sample, SizedSample};
+use cpal::{FromSample, SizedSample};
 use std::collections::VecDeque;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -21,7 +21,11 @@ impl MediaCtl {
 
 pub struct Media {
     stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     dtmf: Arc<Mutex<VecDeque<u8>>>,
+    remote: Arc<Mutex<SocketAddr>>,
+    cap: Buf,
+    play: Buf,
 }
 
 type Buf = Arc<Mutex<VecDeque<f32>>>;
@@ -29,6 +33,7 @@ type Buf = Arc<Mutex<VecDeque<f32>>>;
 impl Media {
     pub fn start(sock: UdpSocket, remote: SocketAddr, pt: u8, ctl: Arc<MediaCtl>) -> Media {
         let stop = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(false));
         let dtmf: Arc<Mutex<VecDeque<u8>>> = Arc::new(Mutex::new(VecDeque::new()));
         let cap: Buf = Arc::new(Mutex::new(VecDeque::new()));
         let play: Buf = Arc::new(Mutex::new(VecDeque::new()));
@@ -55,7 +60,7 @@ impl Media {
 
         // Envio: 20 ms por pacote.
         {
-            let (stop, cap, sock, remote, ctl, dtmf, in_rate) = (stop.clone(), cap.clone(), sock.clone(), remote.clone(), ctl.clone(), dtmf.clone(), in_rate.clone());
+            let (stop, paused, cap, sock, remote, ctl, dtmf, in_rate) = (stop.clone(), paused.clone(), cap.clone(), sock.clone(), remote.clone(), ctl.clone(), dtmf.clone(), in_rate.clone());
             thread::spawn(move || {
                 let ssrc: u32 = rand::random();
                 let mut seq: u16 = rand::random();
@@ -86,7 +91,7 @@ impl Media {
                         while c.len() > need * 10 { c.pop_front(); }
                         if c.len() >= need { c.drain(..need).collect() } else { vec![0.0; need] }
                     };
-                    let gain = if ctl.muted.load(Ordering::Relaxed) { 0.0 } else { ctl.mic.load(Ordering::Relaxed) as f32 / 100.0 };
+                    let gain = if paused.load(Ordering::Relaxed) || ctl.muted.load(Ordering::Relaxed) { 0.0 } else { ctl.mic.load(Ordering::Relaxed) as f32 / 100.0 };
                     let pcm = resample(&chunk, 160);
                     let mut p = rtp_header(pt, seq, ts, ssrc, false);
                     for s in pcm {
@@ -104,7 +109,7 @@ impl Media {
 
         // Recepção.
         {
-            let (stop, play, sock, remote, ctl, out_rate) = (stop.clone(), play.clone(), sock.clone(), remote.clone(), ctl.clone(), out_rate.clone());
+            let (stop, paused, play, sock, remote, ctl, out_rate) = (stop.clone(), paused.clone(), play.clone(), sock.clone(), remote.clone(), ctl.clone(), out_rate.clone());
             thread::spawn(move || {
                 let mut buf = [0u8; 2048];
                 let mut learned = false;
@@ -112,6 +117,8 @@ impl Media {
                     let Ok((n, src)) = sock.recv_from(&mut buf) else { continue };
                     if n < 12 || buf[0] >> 6 != 2 { continue; }
                     if !learned { *remote.lock().unwrap() = src; learned = true; }
+                    // Continua drenando os pacotes em espera, sem acumular áudio antigo.
+                    if paused.load(Ordering::Relaxed) { continue; }
                     let rpt = buf[1] & 0x7f;
                     if rpt != 0 && rpt != 8 { continue; }
                     let mut off = 12 + (buf[0] & 0x0f) as usize * 4;
@@ -134,7 +141,18 @@ impl Media {
             });
         }
 
-        Media { stop, dtmf }
+        Media { stop, paused, dtmf, remote, cap, play }
+    }
+
+    /// Pausa/retoma sem fechar os dispositivos de áudio nem trocar a porta RTP.
+    pub fn pause(&self, on: bool) {
+        self.paused.store(on, Ordering::Relaxed);
+        self.cap.lock().unwrap().clear();
+        self.play.lock().unwrap().clear();
+    }
+
+    pub fn update_remote(&self, addr: SocketAddr) {
+        *self.remote.lock().unwrap() = addr;
     }
 
     pub fn dtmf(&self, d: char) {

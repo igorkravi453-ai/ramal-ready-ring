@@ -64,3 +64,35 @@ export function formatDuration(ms: number): string {
   const p = (n: number) => String(n).padStart(2, "0");
   return h ? `${h}:${p(m)}:${p(sec)}` : `${p(m)}:${p(sec)}`;
 }
+
+export const HISTORY_LIMIT = 50;
+export type HistoryEntry = {
+  id: string;
+  callId: string;
+  peer: string;
+  direction: "incoming" | "outgoing";
+  startedAt: number;
+  connectedAt: number | null;
+  endedAt: number | null;
+};
+export function addHistory(list: HistoryEntry[], entry: HistoryEntry): HistoryEntry[] {
+  return [entry, ...list.filter((item) => item.callId !== entry.callId)].slice(0, HISTORY_LIMIT);
+}
+export function connectHistory(list: HistoryEntry[], callId: string, connectedAt: number): HistoryEntry[] {
+  return list.map((item) => item.callId === callId && item.connectedAt === null ? { ...item, connectedAt } : item);
+}
+export function finishHistory(list: HistoryEntry[], callId: string, endedAt: number): HistoryEntry[] {
+  return list.map((item) => item.callId === callId && item.endedAt === null ? { ...item, endedAt } : item);
+}
+/** Chamada recebida pode trazer "Nome (2102)"; a rediscagem usa somente o destino SIP. */
+export function historyNumber(peer: string): string {
+  const match = peer.match(/\(([^)]+)\)\s*$/);
+  return (match?.[1] || peer).replace(/[^0-9*#+]/g, "").slice(0, 32);
+}
+
+export const TELEMETRY_PORT = 50610;
+export const TELEMETRY_TTL_MS = 20_000;
+export type TelemetryPresence = { ext: string; name: string; state: Presence; reason: string; since: number; receivedAt: number };
+export function freshTelemetry(item: TelemetryPresence | undefined, now: number): item is TelemetryPresence {
+  return !!item && now - item.receivedAt >= 0 && now - item.receivedAt < TELEMETRY_TTL_MS;
+}

@@ -1,8 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { Phone, PhoneOff, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, ShieldCheck, PanelRightClose, PanelRightOpen, LogOut, Power, Plus, Pause, Play, Siren, Bell, Pin } from "lucide-react";
+import { Phone, PhoneOff, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, ShieldCheck, PanelRightClose, PanelRightOpen, LogOut, Power, Plus, Pause, Play, Siren, Bell, Pin, History as HistoryIcon, ArrowDownLeft, ArrowUpRight } from "lucide-react";
 import { z } from "zod";
-import { checkPin, pinChangeError, parsePresence, settlePresence, DEFAULT_PIN, DND_ON_CODE, DND_OFF_CODE, DND_REASONS, EMERGENCY_CODE, formatDuration, type Presence } from "@/lib/softphone";
+import { checkPin, pinChangeError, parsePresence, settlePresence, DEFAULT_PIN, DND_ON_CODE, DND_OFF_CODE, DND_REASONS, EMERGENCY_CODE, formatDuration, addHistory, connectHistory, finishHistory, historyNumber, freshTelemetry, HISTORY_LIMIT, type HistoryEntry, type Presence, type TelemetryPresence } from "@/lib/softphone";
 import { keyTone, incomingAlert } from "@/lib/sounds";
 import { isNative, nInvoke, nListen, nEmit, setOnTop, openMonitor, closeMonitor } from "@/lib/native-sip";
 import { Modal, TitleBar, OpsPanel, ContactModal, MonitorView, presenceCounts, DEFAULT_SEMAFORO, type Contact, type Semaforo, type MonitorState } from "@/components/softphone-ui";
@@ -86,6 +86,12 @@ function Softphone() {
   const [now, setNow] = useState(() => Date.now());
   const [pw, setPw] = useState({ current: "", next: "", confirmation: "" });
   const [pwErr, setPwErr] = useState("");
+  const [dndBusy, setDndBusy] = useState(false);
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [showHistory, setShowHistory] = useState(false);
+  const [telemetry, setTelemetry] = useState<Record<string, TelemetryPresence>>({});
+  const [telemetryPeers, setTelemetryPeers] = useState("");
+  const [telemetryOk, setTelemetryOk] = useState<boolean | null>(null);
 
   const subsRef = useRef<Record<string, any>>({});
   const uaRef = useRef<any>(null);
@@ -95,6 +101,8 @@ function Softphone() {
   const presRef = useRef<Record<string, Presence>>({});
   const selectedIdRef = useRef<string | null>(null);
   const presSinceRef = useRef<Record<string, number>>({});
+  const historyRef = useRef<HistoryEntry[]>([]);
+  const dndBusyRef = useRef(false);
   const audioRef = useRef<HTMLAudioElement>(null);
   const autoRef = useRef(autoAnswer);
   const dndRef = useRef(dnd);
@@ -107,15 +115,28 @@ function Softphone() {
   const callState = selected?.state || "idle";
 
   function storeCalls(next: UiCall[]) { callsRef.current = next; setCalls(next); }
+  function storeHistory(next: HistoryEntry[]) {
+    historyRef.current = next;
+    setHistory(next);
+    localStorage.setItem("callHistory", JSON.stringify(next));
+  }
   function upsertCall(id: string, peer: string | undefined, state: CallStatus) {
     const cur = callsRef.current;
     const found = cur.find((c) => c.id === id);
+    if (!found && (state === "ringing" || state === "calling")) {
+      storeHistory(addHistory(historyRef.current, {
+        id: crypto.randomUUID(), callId: id, peer: peer || "Desconhecido",
+        direction: state === "ringing" ? "incoming" : "outgoing", startedAt: Date.now(), connectedAt: null, endedAt: null,
+      }));
+    }
+    if (found && found.state !== "active" && state === "active") storeHistory(connectHistory(historyRef.current, id, Date.now()));
     const next = found
       ? cur.map((c) => c.id === id ? { ...c, peer: peer || c.peer, state } : c)
       : [...cur, { id, peer: peer || "Desconhecido", state }];
     storeCalls(next);
   }
   function removeCall(id: string) {
+    storeHistory(finishHistory(historyRef.current, id, Date.now()));
     const next = callsRef.current.filter((c) => c.id !== id);
     storeCalls(next);
     delete sessionsRef.current[id];
@@ -142,6 +163,14 @@ function Softphone() {
     return parsePresence(body, inCall ? "busy" : presRef.current[ext] || "unknown");
   }
 
+  function configureTelemetry(c: Cfg, peerText: string) {
+    if (!isNative() || !(c.login || c.user)) return;
+    const peers = peerText.split(/[\s,;]+/).filter(Boolean).slice(0, 32);
+    nInvoke("telemetry_configure", { ext: c.login || c.user, name: c.user || c.login, peers })
+      .then(() => setTelemetryOk(true))
+      .catch(() => setTelemetryOk(false));
+  }
+
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
   useEffect(() => {
     if (!isNative()) return;
@@ -162,6 +191,10 @@ function Softphone() {
       nListen<{ ext: string; body?: string; state?: Presence }>("sip-presence", (p) => {
         if (p.state) updPres(p.ext, p.state);
         else if (p.body) updPres(p.ext, presenceFromBody(p.ext, p.body));
+      }),
+      nListen<TelemetryPresence>("telemetry-state", (p) => {
+        if (!p.ext) return;
+        setTelemetry((current) => ({ ...current, [p.ext]: { ...p, receivedAt: Date.now() } }));
       }),
     ];
     return () => { offs.forEach((o) => o.then((f) => f())); };
@@ -190,6 +223,15 @@ function Softphone() {
     const av = Number(localStorage.getItem("alertVol")); if (localStorage.getItem("alertVol") !== null && av >= 0 && av <= 100) setAlertVol(av);
     try { setSemaforo({ ...DEFAULT_SEMAFORO, ...JSON.parse(localStorage.getItem("semaforo") || "{}") }); } catch {}
     try { setContacts(JSON.parse(localStorage.getItem("contacts") || "[]")); } catch {}
+    try {
+      const savedHistory = JSON.parse(localStorage.getItem("callHistory") || "[]");
+      if (Array.isArray(savedHistory)) { historyRef.current = savedHistory.slice(0, HISTORY_LIMIT); setHistory(historyRef.current); }
+    } catch {}
+    const savedPeers = localStorage.getItem("telemetryPeers") || "";
+    setTelemetryPeers(savedPeers);
+    if (saved && isNative()) {
+      try { const parsed = cfgSchema.safeParse(JSON.parse(saved)); if (parsed.success) configureTelemetry(parsed.data, savedPeers); } catch {}
+    }
     return () => { uaRef.current?.stop(); if (isNative()) nInvoke("sip_unregister"); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -217,18 +259,36 @@ function Softphone() {
   useEffect(() => { if (audioRef.current) audioRef.current.volume = volume / 100; }, [volume]);
   useEffect(() => { if (native) nInvoke("sip_audio", { speaker: volume, mic: micVol, muted }); }, [native, volume, micVol, muted]);
   useEffect(() => { if (gainRef.current) gainRef.current.gain.value = micVol / 100; }, [micVol]);
+  useEffect(() => {
+    if (!native || !(cfg.login || cfg.user)) return;
+    const state: Presence = offDuty ? "offline" : dnd ? "dnd"
+      : calls.some((c) => c.state === "active" || c.state === "calling" || c.state === "held") ? "busy"
+      : calls.some((c) => c.state === "ringing") ? "ringing" : reg === "registered" ? "idle" : "offline";
+    nInvoke("telemetry_publish", { state, reason: dnd ? dndReason : "", since: dnd ? dndSince || 0 : 0 }).catch(() => {});
+  }, [native, cfg.login, cfg.user, reg, dnd, dndReason, dndSince, calls, offDuty]);
 
   const showPanel = supervisor && panelOpen && !native;
   function togglePanel() {
     if (native) { openMonitor(onTop); return; }
     const n = !panelOpen; setPanelOpen(n); localStorage.setItem("panelOpen", n ? "1" : "0");
   }
+  // A telemetria fresca complementa o BLF; após 20 s sem pacotes, volta a valer o SIP.
+  const mergedPres: Record<string, Presence> = { ...pres };
+  const mergedSince: Record<string, number> = { ...presSince };
+  const mergedReasons: Record<string, string> = {};
+  if (dnd && dndReason) for (const ext of new Set([cfg.user, cfg.login].filter(Boolean))) mergedReasons[ext] = dndReason;
+  for (const item of Object.values(telemetry)) {
+    if (!freshTelemetry(item, now)) continue;
+    mergedPres[item.ext] = item.state;
+    mergedSince[item.ext] = item.since || item.receivedAt;
+    if (item.state === "dnd" && item.reason) mergedReasons[item.ext] = item.reason;
+  }
   // Janela de monitoramento (desktop): recebe o estado por evento e devolve discagens/contatos.
-  const monRef = useRef<MonitorState>({ contacts, pres, presSince, registered: false, semaforo, onTop });
-  monRef.current = { contacts, pres, presSince, registered: reg === "registered", semaforo, onTop };
+  const monRef = useRef<MonitorState>({ contacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, registered: false, semaforo, onTop });
+  monRef.current = { contacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, registered: reg === "registered", semaforo, onTop };
   const dialRef = useRef<(ext: string) => void>(() => {});
   dialRef.current = (ext) => { if (reg === "registered" && calls.length < 4) call(ext); };
-  useEffect(() => { if (native && supervisor) nEmit("monitor-state", monRef.current); }, [native, supervisor, contacts, pres, presSince, reg, semaforo, onTop]);
+  useEffect(() => { if (native && supervisor) nEmit("monitor-state", monRef.current); }, [native, supervisor, contacts, pres, presSince, reg, semaforo, onTop, telemetry, dnd, dndReason]);
   useEffect(() => {
     if (!isNative()) return;
     const offs = [
@@ -365,17 +425,40 @@ function Softphone() {
     const since = next ? Date.now() : null;
     setDndSince(since);
     if (since) localStorage.setItem("dndSince", String(since)); else localStorage.removeItem("dndSince");
-    for (const ext of new Set([cfg.user, cfg.login].filter(Boolean))) updPres(ext, next ? "dnd" : "idle");
+    for (const ext of new Set([cfg.user, cfg.login].filter(Boolean))) {
+      const at = Date.now();
+      presSinceRef.current = { ...presSinceRef.current, [ext]: at };
+      presRef.current = { ...presRef.current, [ext]: next ? "dnd" : "idle" };
+      setPresSince(presSinceRef.current);
+      setPres(presRef.current);
+    }
   }
   function toggleDnd() {
-    if (callsRef.current.length > 0 || reg !== "registered") return;
+    if (dndBusyRef.current || callsRef.current.length > 0 || reg !== "registered") return;
     if (!dnd) { setAskReason(true); return; }
     setDndState(false);
   }
-  function setDndState(next: boolean, reason = "") {
+  async function setDndState(next: boolean, reason = "") {
+    if (dndBusyRef.current) return;
     setAskReason(false);
+    setLog("");
     if (native) {
-      nInvoke("sip_service", { code: next ? DND_ON_CODE : DND_OFF_CODE }).then(() => applyDnd(next, reason)).catch((e) => setLog(String(e)));
+      dndBusyRef.current = true;
+      setDndBusy(true);
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          nInvoke("sip_service", { code: next ? DND_ON_CODE : DND_OFF_CODE }),
+          new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error("Tempo esgotado ao enviar o código de DND")), 6000); }),
+        ]);
+        applyDnd(next, reason);
+      } catch (e) {
+        setLog(`${String(e)}. O aplicativo continua disponível; tente novamente.`);
+      } finally {
+        if (timeout) clearTimeout(timeout);
+        dndBusyRef.current = false;
+        setDndBusy(false);
+      }
     } else if (uaRef.current) {
       const s = uaRef.current.call(`sip:${next ? DND_ON_CODE : DND_OFF_CODE}@${cfg.domain}`, { mediaConstraints: { audio: true, video: false } });
       s.on("confirmed", () => { applyDnd(next, reason); setTimeout(() => s.terminate(), 1500); });
@@ -416,14 +499,16 @@ function Softphone() {
     if (pinError) { setPwErr(pinError); return; }
     if (pw.next) { setAppPin(pw.next); localStorage.setItem("appPin", pw.next); }
     localStorage.setItem("alertVol", String(alertVol));
+    localStorage.setItem("telemetryPeers", telemetryPeers.trim());
     const next = checked.data;
     setCfg(next); localStorage.setItem("sipcfg", JSON.stringify(next));
+    configureTelemetry(next, telemetryPeers);
     setPw({ current: "", next: "", confirmation: "" }); setPwErr(""); setCfgErr(""); setShowCfg(false);
     if (!offDuty) connect(next);
   }
 
   const statusTxt = { off: "Desconectado", connecting: "Conectando…", registered: "Registrado", failed: "Falha" }[reg];
-  const counts = presenceCounts(contacts, pres);
+  const counts = presenceCounts(contacts, mergedPres);
   const dot = { off: "bg-muted-foreground", connecting: "bg-warning", registered: "bg-success", failed: "bg-destructive" }[reg];
 
   const busyCall = calls.length > 0;
@@ -443,6 +528,7 @@ function Softphone() {
                   <span className="truncate">{dnd ? "Não perturbe" : statusTxt}{cfg.domain && ` · ${cfg.domain}`}</span>
                 </p>
               </div>
+              <button aria-label="Histórico" title="Histórico e rediscagem" onClick={() => setShowHistory(true)} className={iconBtn}><HistoryIcon size={16} /></button>
               {supervisor && (
                 <button aria-label="Monitoramento" title={native ? "Abrir janela de monitoramento" : panelOpen ? "Recolher operadores" : "Mostrar operadores"} onClick={togglePanel} className={`relative ${iconBtn}`}>
                   {showPanel ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
@@ -456,11 +542,11 @@ function Softphone() {
             {dnd && (
               <div role="alert" className="mt-2 flex shrink-0 items-center justify-between gap-2 rounded-lg border border-destructive/60 bg-destructive/15 px-2 py-1 text-destructive">
                 <span className="min-w-0 truncate text-[11px] font-semibold">DND{dndReason && ` · ${dndReason}`} · <span className="font-display tabular-nums">{dndSince ? formatDuration(now - dndSince) : "--:--"}</span></span>
-                <button onClick={toggleDnd} disabled={busyCall} className="shrink-0 rounded-md bg-destructive px-2 py-0.5 text-[10px] font-medium text-destructive-foreground disabled:opacity-40">Sair</button>
+                <button onClick={toggleDnd} disabled={busyCall || dndBusy} className="shrink-0 rounded-md bg-destructive px-2 py-0.5 text-[10px] font-medium text-destructive-foreground disabled:opacity-40">{dndBusy ? "Saindo…" : "Sair"}</button>
               </div>
             )}
             <div className="mt-2 grid shrink-0 grid-cols-2 gap-2">
-              <Toggle on={dnd} onClick={toggleDnd} disabled={busyCall || reg !== "registered"} icon={<Moon size={13} />} label="DND" tone="destructive" />
+              <Toggle on={dnd} onClick={toggleDnd} disabled={dndBusy || busyCall || reg !== "registered"} icon={<Moon size={13} />} label={dndBusy ? "Enviando…" : "DND"} tone="destructive" />
               <Toggle on={autoAnswer} onClick={toggleAuto} icon={<Zap size={13} />} label="Atend. auto" tone="primary" />
             </div>
 
@@ -533,7 +619,7 @@ function Softphone() {
             )}
           </div>
           {showPanel && (
-            <OpsPanel contacts={contacts} pres={pres} presSince={presSince} now={now} semaforo={semaforo} registered={reg === "registered"}
+            <OpsPanel contacts={contacts} pres={mergedPres} presSince={mergedSince} dndReasons={mergedReasons} now={now} semaforo={semaforo} registered={reg === "registered"}
               onCall={(ext) => dialRef.current(ext)} onAdd={() => setNewC(true)} onRemove={(id) => saveContacts(contacts.filter((c) => c.id !== id))} />
           )}
         </div>
@@ -552,6 +638,14 @@ function Softphone() {
             <div className="rounded-lg border border-border px-3 py-2 text-xs text-foreground">
               <span className="flex items-center gap-2"><Bell size={13} />Alerta sonoro de chamada <span className="ml-auto text-muted-foreground">{alertVol === 0 ? "mudo" : alertVol}</span></span>
               <div className="mt-1 flex items-center gap-2"><input type="range" min={0} max={100} value={alertVol} onChange={(e) => setAlertVol(+e.target.value)} className="w-full accent-[var(--primary)]" aria-label="Volume do alerta de chamada" /><button onClick={() => incomingAlert(alertVol)} className="rounded-md bg-secondary px-2 py-0.5 text-[10px]">Testar</button></div>
+            </div>
+
+            <div className="rounded-lg border border-border px-3 py-2 text-xs text-foreground">
+              <label className="block text-muted-foreground">IPs para sincronização local (opcional)
+                <input value={telemetryPeers} maxLength={512} placeholder="Ex.: 192.168.200.20, 192.168.200.21" onChange={(e) => setTelemetryPeers(e.target.value)} className={input} />
+              </label>
+              <p className="mt-1 text-[10px] text-muted-foreground">Vazio = descoberta automática. UDP 50610, somente status e motivo do DND; chamadas continuam no SIP.</p>
+              {telemetryOk === false && <p className="mt-1 text-[10px] text-warning">Telemetria local indisponível; o telefone continua funcionando.</p>}
             </div>
 
             <details className="rounded-lg border border-border px-3 py-2 text-xs text-muted-foreground">
@@ -583,6 +677,34 @@ function Softphone() {
           </Modal>
         )}
 
+        {showHistory && (
+          <Modal title="Últimas chamadas" onClose={() => setShowHistory(false)}>
+            {history.length === 0 ? <p className="py-6 text-center text-xs text-muted-foreground">Nenhuma chamada registrada.</p> : (
+              <ul className="max-h-[55vh] space-y-1 overflow-y-auto">
+                {history.map((h) => {
+                  const missed = h.connectedAt === null;
+                  const target = historyNumber(h.peer);
+                  return (
+                    <li key={h.id} className="flex items-center gap-2 rounded-xl border border-border bg-secondary/40 px-2.5 py-2">
+                      <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${missed ? "bg-destructive/15 text-destructive" : "bg-primary/15 text-primary"}`}>
+                        {h.direction === "incoming" ? <ArrowDownLeft size={14} /> : <ArrowUpRight size={14} />}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-medium text-foreground">{h.peer}</p>
+                        <p className="text-[10px] text-muted-foreground">
+                          {h.direction === "incoming" ? (missed ? "Perdida" : "Recebida") : (missed ? "Não atendida" : "Efetuada")}
+                          {" · "}{new Date(h.startedAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}
+                          {h.connectedAt !== null && h.endedAt !== null && ` · ${formatDuration(h.endedAt - h.connectedAt)}`}
+                        </p>
+                      </div>
+                      <button disabled={!target || reg !== "registered" || calls.length >= 4} onClick={() => { setShowHistory(false); call(target); }} className="flex shrink-0 items-center gap-1 rounded-lg bg-success/15 px-2 py-1.5 text-[10px] font-medium text-success hover:bg-success/25 disabled:opacity-40"><Phone size={12} />Ligar</button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </Modal>
+        )}
         {newC && <ContactModal onClose={() => setNewC(false)} onAdd={(c) => { saveContacts([...contacts, c]); setNewC(false); }} />}
         {pinFor && <Modal title={pinFor === "aa" ? "PIN para desativar" : "PIN das configurações"} onClose={() => setPinFor(null)}><input autoFocus type="password" inputMode="numeric" maxLength={8} value={pin} onChange={(e) => { setPin(e.target.value.replace(/\D/g, "")); setPinErr(false); }} onKeyDown={(e) => e.key === "Enter" && submitPin()} aria-label="PIN" className="w-full rounded-xl border border-input bg-secondary px-3 py-3 text-center text-2xl tracking-[0.5em] text-foreground outline-none focus:border-primary" />{pinErr && <p className="text-center text-xs text-destructive">PIN incorreto</p>}<button onClick={submitPin} className="w-full rounded-xl bg-primary py-2.5 font-medium text-primary-foreground">Confirmar</button></Modal>}
         {askReason && (

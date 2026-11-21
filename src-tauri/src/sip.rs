@@ -157,7 +157,7 @@ struct OutReq {
 struct Call {
     call_id: String, local_tag: String, remote_tag: Option<String>, remote_uri: String, target: String,
     cseq: u32, incoming: bool, invite: Option<(Msg, SocketAddr)>, established: bool, peer: String,
-    service: bool, cancelled: bool, held: bool, media: Option<Media>, rtp: Option<UdpSocket>, local_sdp: String,
+    service: bool, cancelled: bool, held: bool, media: Option<Media>, rtp: Option<UdpSocket>, rtp_port: u16, local_sdp: String,
 }
 
 struct Sub { call_id: String, from_tag: String, to_tag: Option<String>, cseq: u32, refresh: Instant }
@@ -383,9 +383,21 @@ impl Engine {
                     self.send(&raw, self.server);
                     if c.cancelled { drop(i); self.hangup(Some(&req.call_id)); return; }
                     if !c.service {
-                        if c.media.is_some() { c.media = None; }
-                        if is_active && !c.held { self.start_media(c, &m.body); }
+                        if let Some(media) = &c.media {
+                            if let Some((addr, _)) = parse_sdp(&m.body) { media.update_remote(addr); }
+                            media.pause(c.held || !is_active);
+                        } else if is_active && !c.held {
+                            self.start_media(c, &m.body);
+                        }
                         (self.emit)("sip-call", json!({"id": c.call_id, "state": if c.held { "held" } else { "active" }, "peer": c.peer}));
+                    }
+                } else if c.established {
+                    // Uma falha no reINVITE de espera/retomada NÃO encerra uma ligação já estabelecida.
+                    let requested_hold = req.body.contains("a=sendonly");
+                    c.held = !requested_hold;
+                    if let Some(media) = &c.media { media.pause(c.held || !is_active); }
+                    if !c.service {
+                        (self.emit)("sip-call", json!({"id": c.call_id, "state": if c.held { "held" } else { "active" }, "peer": c.peer, "reason": code}));
                     }
                 } else {
                     let svc = c.service;
@@ -478,7 +490,7 @@ impl Engine {
                     call_id: cid.clone(), local_tag: tag, remote_tag: tag_of(&from), remote_uri: remote_uri.clone(),
                     target: m.h("contact").map(uri_of).unwrap_or(remote_uri), cseq: 0, incoming: true,
                     invite: Some((m, src)), established: false, peer: peer.clone(), service: false, cancelled: false,
-                    held: false, media: None, rtp: None, local_sdp: String::new(),
+                    held: false, media: None, rtp: None, rtp_port: 0, local_sdp: String::new(),
                 });
                 i.active_call = Some(cid.clone());
                 (self.emit)("sip-call", json!({"id": cid, "state": "incoming", "peer": peer}));
@@ -509,12 +521,10 @@ impl Engine {
         let c = i.calls.get_mut(id).ok_or("Chamada não encontrada")?;
         if !c.established { return Err("A chamada ainda não foi atendida".into()); }
         if c.held == held { return Ok(()); }
-        c.media = None;
-        let rtp = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
-        let port = rtp.local_addr().map_err(|e| e.to_string())?.port();
+        // Mantém o mesmo socket RTP e os mesmos streams de áudio: retomar só reativa o fluxo.
+        if let Some(media) = &c.media { media.pause(held); }
         let pt = parse_sdp(&c.local_sdp).map(|(_, p)| p).unwrap_or(0);
-        c.rtp = Some(rtp);
-        c.local_sdp = sdp_direction(&self.ip, port, &[pt], if held { "sendonly" } else { "sendrecv" });
+        c.local_sdp = sdp_direction(&self.ip, c.rtp_port, &[pt], if held { "sendonly" } else { "sendrecv" });
         c.cseq += 1;
         c.held = held;
         let r = OutReq {
@@ -532,7 +542,7 @@ impl Engine {
         let mut i = self.inner.lock().unwrap();
         if !i.registered { return Err("Ramal não registrado".into()); }
         if i.calls.len() >= 4 { return Err("Limite de 4 chamadas atingido".into()); }
-        if service && !i.calls.is_empty() { return Err("Não é possível usar códigos durante uma chamada".into()); }
+        if service && i.calls.values().any(|c| !c.service) { return Err("Não é possível usar códigos durante uma chamada".into()); }
         if !service {
             if let Some(active) = i.active_call.clone() { self.set_held(&mut i, &active, true)?; }
         }
@@ -545,9 +555,9 @@ impl Engine {
         i.calls.insert(call_id.clone(), Call {
             call_id: call_id.clone(), local_tag: tag.clone(), remote_tag: None, remote_uri: uri.clone(), target: uri.clone(),
             cseq: 1, incoming: false, invite: None, established: false, peer: target.to_string(), service, cancelled: false,
-            held: false, media: None, rtp: Some(rtp), local_sdp: offer.clone(),
+            held: false, media: None, rtp: Some(rtp), rtp_port: port, local_sdp: offer.clone(),
         });
-        i.active_call = Some(call_id.clone());
+        if !service { i.active_call = Some(call_id.clone()); }
         let r = OutReq {
             method: "INVITE".into(), ruri: uri.clone(), to: uri, to_tag: None, call_id: call_id.clone(), from_tag: tag, cseq: 1,
             branch: Self::new_branch(), extra: vec![], body: offer, ctype: "application/sdp".into(), tries: 0,
@@ -572,6 +582,7 @@ impl Engine {
         let pt = parse_sdp(&inv.body).map(|(_, p)| p).unwrap_or(0);
         let body = sdp(&self.ip, port, &[pt]);
         c.rtp = Some(rtp);
+        c.rtp_port = port;
         c.local_sdp = body.clone();
         self.start_media(c, &inv.body);
         c.established = true;
@@ -688,7 +699,7 @@ mod tests {
                 pending: HashMap::new(), reg_call_id: "reg".into(), reg_tag: "tag".into(), reg_cseq: 0,
                 next_reg: Instant::now(), registered: true, subs: HashMap::new(), calls: HashMap::new(), active_call: None,
             }),
-            running: AtomicBool::new(false), ctl: Arc::new(MediaCtl),
+            running: AtomicBool::new(false), ctl: Arc::new(MediaCtl::new()),
         }
     }
 
@@ -718,5 +729,21 @@ mod tests {
         assert!(!i.calls[&first].held);
         assert!(i.calls[&second].held);
         assert_eq!(i.active_call.as_deref(), Some(first.as_str()));
+    }
+
+    #[test]
+    fn failed_resume_preserves_established_call_on_hold() {
+        let e = test_engine();
+        let id = e.call("2103", false).unwrap();
+        establish_outgoing(&e, &id);
+        e.hold(&id).unwrap();
+        e.resume(&id).unwrap();
+        let req = e.inner.lock().unwrap().pending.get(&format!("{id} INVITE")).cloned().unwrap();
+        let raw = format!("SIP/2.0 488 Not Acceptable Here\r\nCall-ID: {id}\r\nCSeq: {} INVITE\r\nTo: <sip:2103@192.168.200.11>;tag=remote\r\n\r\n", req.cseq);
+        e.on_response(Msg::parse(&raw).unwrap());
+        let i = e.inner.lock().unwrap();
+        assert!(i.calls.contains_key(&id));
+        assert!(i.calls[&id].held);
+        assert!(i.calls[&id].established);
     }
 }
