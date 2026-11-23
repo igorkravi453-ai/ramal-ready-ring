@@ -4,7 +4,7 @@ export const DND_ON_CODE = "*78";
 export const DND_OFF_CODE = "*79";
 /** Liberação de emergência das portas (faciais cadastrados). */
 export const EMERGENCY_CODE = "*2";
-export const DND_REASONS = ["Atendimento", "Alimentação (água)", "Banheiro", "Descanso"] as const;
+export const DND_REASONS = ["Atendimento", "Água", "Alimentação", "Banheiro", "Descanso"] as const;
 export function checkPin(pin: string, saved: string = DEFAULT_PIN) {
   return pin.length > 0 && pin === saved;
 }

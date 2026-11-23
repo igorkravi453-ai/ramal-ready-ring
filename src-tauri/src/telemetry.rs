@@ -2,7 +2,7 @@
 // Apenas presença e motivo do DND circulam; não há credenciais, áudio ou controle de chamadas.
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -32,10 +32,31 @@ fn valid_state(s: &str) -> bool {
     matches!(s, "unknown" | "offline" | "idle" | "ringing" | "busy" | "dnd")
 }
 
+/// IPv4 locais (via rotas do sistema, sem enviar pacotes) convertidos em broadcast /24.
+fn subnet_broadcasts() -> Vec<Ipv4Addr> {
+    let mut out = Vec::new();
+    for probe in ["8.8.8.8:80", "192.168.0.1:80", "10.0.0.1:80", "172.16.0.1:80"] {
+        let Ok(s) = UdpSocket::bind("0.0.0.0:0") else { continue };
+        if s.connect(probe).is_err() { continue; }
+        if let Ok(SocketAddr::V4(a)) = s.local_addr() {
+            if let Some(b) = broadcast_24(IpAddr::V4(*a.ip())) { if !out.contains(&b) { out.push(b); } }
+        }
+    }
+    out
+}
+
+fn broadcast_24(ip: IpAddr) -> Option<Ipv4Addr> {
+    let IpAddr::V4(v4) = ip else { return None };
+    if v4.is_loopback() || v4.is_unspecified() || v4.is_link_local() { return None; }
+    let o = v4.octets();
+    Some(Ipv4Addr::new(o[0], o[1], o[2], 255))
+}
+
 pub struct Telemetry {
     sock: UdpSocket,
     instance: String,
     peers: Vec<SocketAddr>,
+    learned: Mutex<Vec<SocketAddr>>,
     emit: Emit,
     running: AtomicBool,
     packet: Mutex<StatePacket>,
@@ -60,7 +81,7 @@ impl Telemetry {
             state: "offline".into(), reason: String::new(), since: 0, sent: now_ms(),
         };
         let telemetry = Arc::new(Telemetry {
-            sock, instance, peers, emit, running: AtomicBool::new(true), packet: Mutex::new(packet),
+            sock, instance, peers, learned: Mutex::new(Vec::new()), emit, running: AtomicBool::new(true), packet: Mutex::new(packet),
         });
         let rx = telemetry.clone();
         thread::spawn(move || rx.recv_loop());
@@ -72,7 +93,11 @@ impl Telemetry {
     fn send_packet(&self, packet: &StatePacket) {
         let Ok(raw) = serde_json::to_vec(packet) else { return };
         let _ = self.sock.send_to(&raw, ("255.255.255.255", TELEMETRY_PORT));
+        // Broadcast direcionado da sub-rede (ex.: 192.168.101.255): o Windows entrega melhor que 255.255.255.255.
+        for b in subnet_broadcasts() { let _ = self.sock.send_to(&raw, (b, TELEMETRY_PORT)); }
         for peer in &self.peers { let _ = self.sock.send_to(&raw, peer); }
+        let learned = self.learned.lock().unwrap().clone();
+        for peer in learned { let _ = self.sock.send_to(&raw, peer); }
     }
 
     pub fn publish(&self, state: &str, reason: &str, since: u64) {
@@ -100,10 +125,16 @@ impl Telemetry {
     fn recv_loop(self: Arc<Self>) {
         let mut buf = [0u8; 2048];
         while self.running.load(Ordering::Relaxed) {
-            let Ok((n, _src)) = self.sock.recv_from(&mut buf) else { continue };
+            let Ok((n, src)) = self.sock.recv_from(&mut buf) else { continue };
             let Ok(p) = serde_json::from_slice::<StatePacket>(&buf[..n]) else { continue };
             if p.v != 1 || p.instance == self.instance || p.instance.len() > 64 || p.ext.is_empty() || p.ext.len() > 64
                 || p.name.len() > 80 || p.reason.len() > 80 || !valid_state(&p.state) { continue; }
+            // Aprende quem está na rede para também responder direto (unicast), sem cadastro manual.
+            if src.is_ipv4() {
+                let peer = SocketAddr::new(src.ip(), TELEMETRY_PORT);
+                let mut l = self.learned.lock().unwrap();
+                if !l.contains(&peer) && l.len() < 64 { l.push(peer); }
+            }
             (self.emit)("telemetry-state", json!({
                 "ext": p.ext, "name": p.name, "state": p.state,
                 "reason": if p.state == "dnd" { p.reason } else { String::new() },
@@ -133,6 +164,12 @@ mod tests {
         assert!(valid_state("busy"));
         assert!(!valid_state("registered"));
         assert!(!valid_state("password"));
+    }
+
+    #[test]
+    fn subnet_broadcast_uses_local_24() {
+        assert_eq!(broadcast_24("192.168.101.43".parse().unwrap()), Some(Ipv4Addr::new(192, 168, 101, 255)));
+        assert_eq!(broadcast_24("127.0.0.1".parse().unwrap()), None);
     }
 
     #[test]
