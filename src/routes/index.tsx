@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { Phone, PhoneOff, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, ShieldCheck, PanelRightClose, PanelRightOpen, LogOut, Power, Plus, Pause, Play, Siren, Bell, Pin, History as HistoryIcon, ArrowDownLeft, ArrowUpRight } from "lucide-react";
 import { z } from "zod";
-import { checkPin, pinChangeError, parsePresence, settlePresence, DEFAULT_PIN, DND_ON_CODE, DND_OFF_CODE, DND_REASONS, EMERGENCY_CODE, formatDuration, addHistory, connectHistory, finishHistory, historyNumber, freshTelemetry, HISTORY_LIMIT, type HistoryEntry, type Presence, type TelemetryPresence } from "@/lib/softphone";
+import { checkPin, pinChangeError, parsePresence, settlePresence, DEFAULT_PIN, DND_ON_CODE, DND_OFF_CODE, DND_REASONS, EMERGENCY_CODE, formatDuration, addHistory, connectHistory, finishHistory, historyNumber, freshTelemetry, centralBase, fromCentral, HISTORY_LIMIT, type HistoryEntry, type Presence, type TelemetryPresence } from "@/lib/softphone";
 import { keyTone, incomingAlert } from "@/lib/sounds";
 import { isNative, nInvoke, nListen, nEmit, setOnTop, openMonitor, closeMonitor } from "@/lib/native-sip";
 import { Modal, TitleBar, OpsPanel, ContactModal, MonitorView, presenceCounts, DEFAULT_SEMAFORO, type Contact, type Semaforo, type MonitorState } from "@/components/softphone-ui";
@@ -165,10 +165,8 @@ function Softphone() {
 
   function configureTelemetry(c: Cfg, peerText: string) {
     if (!isNative() || !(c.login || c.user)) return;
-    const peers = peerText.split(/[\s,;]+/).filter(Boolean).slice(0, 32);
-    nInvoke("telemetry_configure", { ext: c.login || c.user, name: c.user || c.login, peers, server: c.domain })
-      .then(() => setTelemetryOk(true))
-      .catch(() => setTelemetryOk(false));
+    // O status agora vai para a Gestão Central (HTTP); a antiga telemetria UDP fica desligada.
+    void peerText;
   }
 
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
@@ -227,7 +225,7 @@ function Softphone() {
       const savedHistory = JSON.parse(localStorage.getItem("callHistory") || "[]");
       if (Array.isArray(savedHistory)) { historyRef.current = savedHistory.slice(0, HISTORY_LIMIT); setHistory(historyRef.current); }
     } catch {}
-    const savedPeers = localStorage.getItem("telemetryPeers") || "";
+    const savedPeers = localStorage.getItem("centralUrl") || "";
     setTelemetryPeers(savedPeers);
     if (saved && isNative()) {
       try { const parsed = cfgSchema.safeParse(JSON.parse(saved)); if (parsed.success) configureTelemetry(parsed.data, savedPeers); } catch {}
@@ -264,8 +262,26 @@ function Softphone() {
     const state: Presence = offDuty ? "offline" : dnd ? "dnd"
       : calls.some((c) => c.state === "active" || c.state === "calling" || c.state === "held") ? "busy"
       : calls.some((c) => c.state === "ringing") ? "ringing" : reg === "registered" ? "idle" : "offline";
-    nInvoke("telemetry_publish", { state, reason: dnd ? dndReason : "", since: dnd ? dndSince || 0 : 0, aa: autoAnswer, sup: supervisor }).catch(() => {});
-  }, [native, cfg.login, cfg.user, reg, dnd, dndReason, dndSince, calls, offDuty, autoAnswer, supervisor]);
+    const base = centralBase(telemetryPeers);
+    if (!base) { setTelemetryOk(null); return; }
+    const body = JSON.stringify({ ext: cfg.login || cfg.user, name: cfg.user || cfg.login, state, reason: dnd ? dndReason : "", since: dnd ? dndSince || 0 : 0, aa: autoAnswer, sup: supervisor });
+    // text/plain evita a pré-verificação do navegador; repete a cada 5 s para a Central saber que a estação está viva.
+    const send = () => fetch(`${base}/api/status`, { method: "POST", headers: { "Content-Type": "text/plain" }, body })
+      .then((r) => setTelemetryOk(r.ok)).catch(() => setTelemetryOk(false));
+    send();
+    const t = setInterval(send, 5000);
+    return () => clearInterval(t);
+  }, [native, cfg.login, cfg.user, reg, dnd, dndReason, dndSince, calls, offDuty, autoAnswer, supervisor, telemetryPeers]);
+  useEffect(() => {
+    const base = centralBase(telemetryPeers);
+    if (!native || !supervisor || !base) return;
+    let alive = true;
+    const poll = () => fetch(`${base}/api/status`).then((r) => r.json())
+      .then((list) => { if (alive) setTelemetry(fromCentral(list, Date.now())); }).catch(() => {});
+    poll();
+    const t = setInterval(poll, 2000);
+    return () => { alive = false; clearInterval(t); };
+  }, [native, supervisor, telemetryPeers]);
 
   const showPanel = supervisor && panelOpen && !native;
   function togglePanel() {
@@ -502,7 +518,7 @@ function Softphone() {
     if (pinError) { setPwErr(pinError); return; }
     if (pw.next) { setAppPin(pw.next); localStorage.setItem("appPin", pw.next); }
     localStorage.setItem("alertVol", String(alertVol));
-    localStorage.setItem("telemetryPeers", telemetryPeers.trim());
+    localStorage.setItem("centralUrl", telemetryPeers.trim());
     const next = checked.data;
     setCfg(next); localStorage.setItem("sipcfg", JSON.stringify(next));
     configureTelemetry(next, telemetryPeers);
@@ -644,13 +660,12 @@ function Softphone() {
             </div>
 
             <div className="rounded-lg border border-border px-3 py-2 text-xs text-foreground">
-              <label className="block text-muted-foreground">IPs para sincronização local (opcional)
-                <input value={telemetryPeers} maxLength={512} placeholder="Ex.: 192.168.200.20, 192.168.200.21" onChange={(e) => setTelemetryPeers(e.target.value)} className={input} />
+              <label className="block text-muted-foreground">Endereço da Central de Gestão
+                <input value={telemetryPeers} maxLength={120} placeholder="Ex.: 192.168.101.2" onChange={(e) => setTelemetryPeers(e.target.value)} className={input} />
               </label>
-              <p className="mt-1 text-[10px] text-muted-foreground">Vazio = descoberta automática. UDP 50610, somente status e motivo do DND; chamadas continuam no SIP.</p>
-              {telemetryOk === false && <p className="mt-1 text-[10px] text-warning">Telemetria local indisponível; o telefone continua funcionando.</p>}
-              {native && (() => { const heard = Object.values(telemetry).filter((t) => freshTelemetry(t, now)); return (
-                <p className={`mt-1 text-[10px] ${heard.length ? "text-success" : "text-warning"}`}>Versão 0.1.1 · {telemetryOk ? "porta 50610 ativa" : "porta 50610 fechada"} · {heard.length ? `ouvindo ${heard.length} estação(ões): ${heard.map((t) => t.ext).join(", ")}` : "nenhuma outra estação ouvida"}</p>
+              <p className="mt-1 text-[10px] text-muted-foreground">IP do computador com o programa Gestão Central aberto. Só envia status, motivo do DND e AA; chamadas continuam no Issabel.</p>
+              {native && (() => { const base = centralBase(telemetryPeers); const n = Object.values(telemetry).filter((t) => freshTelemetry(t, now)).length; return (
+                <p className={`mt-1 text-[10px] ${telemetryOk ? "text-success" : "text-warning"}`}>Versão 0.2.0 · {!base ? "Central não configurada" : telemetryOk ? `🟢 Central conectada (${base})` : `🔴 Central sem resposta (${base})`}{supervisor && telemetryOk ? ` · ${n} estação(ões)` : ""}</p>
               ); })()}
             </div>
 

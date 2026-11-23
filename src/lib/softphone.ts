@@ -96,3 +96,37 @@ export type TelemetryPresence = { ext: string; name: string; state: Presence; re
 export function freshTelemetry(item: TelemetryPresence | undefined, now: number): item is TelemetryPresence {
   return !!item && now - item.receivedAt >= 0 && now - item.receivedAt < TELEMETRY_TTL_MS;
 }
+
+/** Gestão Central (servidor HTTP local em outro .exe). */
+export const CENTRAL_PORT = 8088;
+export function centralBase(text: string): string | null {
+  const t = text.trim().split(/[\s,;]+/)[0] ?? "";
+  if (!t) return null;
+  try {
+    const u = new URL(/^https?:\/\//i.test(t) ? t : `http://${t}`);
+    if (!u.hostname) return null;
+    if (!u.port) u.port = String(CENTRAL_PORT);
+    return `${u.protocol}//${u.hostname}:${u.port}`;
+  } catch { return null; }
+}
+/** Converte a lista da Central; a idade vem do relógio da Central, evitando diferença de horário entre PCs. */
+export function fromCentral(list: unknown, now: number): Record<string, TelemetryPresence> {
+  const out: Record<string, TelemetryPresence> = {};
+  if (!Array.isArray(list)) return out;
+  const states: Presence[] = ["unknown", "offline", "idle", "ringing", "busy", "dnd"];
+  for (const raw of list) {
+    if (!raw || typeof raw !== "object") continue;
+    const o = raw as Record<string, unknown>;
+    const ext = typeof o["ext"] === "string" ? o["ext"] : "";
+    const state = o["state"] as Presence;
+    if (!ext || !states.includes(state)) continue;
+    const age = typeof o["ageMs"] === "number" ? o["ageMs"] : 0;
+    out[ext] = {
+      ext, name: typeof o["name"] === "string" ? o["name"] : "", state,
+      reason: state === "dnd" && typeof o["reason"] === "string" ? o["reason"] : "",
+      since: typeof o["since"] === "number" ? o["since"] : 0, receivedAt: now - age,
+      aa: typeof o["aa"] === "boolean" ? o["aa"] : true,
+    };
+  }
+  return out;
+}

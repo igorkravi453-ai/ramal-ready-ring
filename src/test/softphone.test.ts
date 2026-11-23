@@ -71,3 +71,18 @@ describe("telemetria local", () => {
   });
   it("saída do DND continua usando *79", () => expect(DND_OFF_CODE).toBe("*79"));
 });
+
+import { centralBase, fromCentral } from "@/lib/softphone";
+describe("Gestão Central", () => {
+  it("usa a porta 8088 quando só o IP é informado", () => {
+    expect(centralBase("192.168.101.2")).toBe("http://192.168.101.2:8088");
+    expect(centralBase("http://192.168.101.2:9000/")).toBe("http://192.168.101.2:9000");
+    expect(centralBase("  ")).toBeNull();
+  });
+  it("mantém motivo do DND e AA desligado vindos da Central", () => {
+    const m = fromCentral([{ ext: "2105", name: "Sup", state: "dnd", reason: "Água", since: 1, aa: false, ageMs: 1000 }], 50_000);
+    expect(m["2105"]?.reason).toBe("Água");
+    expect(m["2105"]?.aa).toBe(false);
+    expect(m["2105"]?.receivedAt).toBe(49_000);
+  });
+});
