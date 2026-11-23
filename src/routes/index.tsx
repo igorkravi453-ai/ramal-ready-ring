@@ -649,6 +649,9 @@ function Softphone() {
               </label>
               <p className="mt-1 text-[10px] text-muted-foreground">Vazio = descoberta automática. UDP 50610, somente status e motivo do DND; chamadas continuam no SIP.</p>
               {telemetryOk === false && <p className="mt-1 text-[10px] text-warning">Telemetria local indisponível; o telefone continua funcionando.</p>}
+              {native && (() => { const heard = Object.values(telemetry).filter((t) => freshTelemetry(t, now)); return (
+                <p className={`mt-1 text-[10px] ${heard.length ? "text-success" : "text-warning"}`}>Versão 0.1.1 · {telemetryOk ? "porta 50610 ativa" : "porta 50610 fechada"} · {heard.length ? `ouvindo ${heard.length} estação(ões): ${heard.map((t) => t.ext).join(", ")}` : "nenhuma outra estação ouvida"}</p>
+              ); })()}
             </div>
 
             <details className="rounded-lg border border-border px-3 py-2 text-xs text-muted-foreground">

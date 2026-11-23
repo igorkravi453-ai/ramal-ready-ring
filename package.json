@@ -12,7 +12,7 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "build:desktop": "cross-env TAURI_BUILD=1 vite build && node scripts/tauri-prepare.mjs",
+    "build:desktop": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true});require('fs').rmSync('.output',{recursive:true,force:true})\" && cross-env TAURI_BUILD=1 vite build && node scripts/tauri-prepare.mjs",
     "tauri": "tauri"
   },
   "overrides": {
