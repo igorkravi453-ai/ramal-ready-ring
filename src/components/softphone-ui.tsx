@@ -6,7 +6,7 @@ import { nEmit, nListen, setOnTop, winAction } from "@/lib/native-sip";
 export type Contact = { id: string; name: string; ext: string; blf: boolean };
 export type Semaforo = { on: boolean; green: number; yellow: number };
 export const DEFAULT_SEMAFORO: Semaforo = { on: false, green: 5, yellow: 10 };
-export type MonitorState = { contacts: Contact[]; pres: Record<string, Presence>; presSince: Record<string, number>; dndReasons: Record<string, string>; registered: boolean; semaforo: Semaforo; onTop: boolean };
+export type MonitorState = { contacts: Contact[]; pres: Record<string, Presence>; presSince: Record<string, number>; dndReasons: Record<string, string>; aa?: Record<string, boolean>; registered: boolean; semaforo: Semaforo; onTop: boolean };
 
 export const PRES: Record<Presence, { label: string; dot: string }> = {
   idle: { label: "Livre", dot: "bg-success" },
@@ -34,8 +34,8 @@ export function presenceCounts(contacts: Contact[], pres: Record<string, Presenc
 
 function initials(n: string) { return n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?"; }
 
-export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, now, semaforo, onCall, onAdd, onRemove, registered, fill }: {
-  contacts: Contact[]; pres: Record<string, Presence>; presSince: Record<string, number>; dndReasons?: Record<string, string>; now: number; semaforo: Semaforo;
+export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, now, semaforo, onCall, onAdd, onRemove, registered, fill }: {
+  contacts: Contact[]; pres: Record<string, Presence>; presSince: Record<string, number>; dndReasons?: Record<string, string>; aa?: Record<string, boolean>; now: number; semaforo: Semaforo;
   onCall: (ext: string) => void; onAdd: () => void; onRemove: (id: string) => void; registered: boolean; fill?: boolean;
 }) {
   const [filter, setFilter] = useState<"all" | "alert">("all");
@@ -56,7 +56,7 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, now, sema
       <li key={c.id} className={`group relative rounded-lg border bg-secondary/40 px-2 py-1.5 transition hover:bg-secondary ${st === "dnd" ? (presSince[c.ext] && now - presSince[c.ext]! > 15 * 60_000 ? "border-destructive animate-pulse" : "border-destructive/70") : "border-border"}`}>
         <button onClick={() => onCall(c.ext)} title={`Ligar para ${c.ext}`} className="flex w-full items-center gap-2 pr-4 text-left">
           <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent font-display text-[9px] text-foreground">{initials(c.name)}</span>
-          <span className="min-w-0 flex-1"><span className="block truncate text-[11px] font-medium text-foreground">{c.name} <span className="text-muted-foreground">({c.ext})</span></span><span className={`flex items-center gap-1 text-[10px] ${tone}`}><span className={`h-1.5 w-1.5 shrink-0 rounded-full ${PRES[st].dot}`} />{st === "dnd" ? `DND${dndReasons[c.ext] ? ` · ${dndReasons[c.ext]}` : ""}${presSince[c.ext] ? ` há ${formatDuration(now - presSince[c.ext]!)}` : ""}` : c.blf ? PRES[st].label : "Sem presença"}</span></span>
+          <span className="min-w-0 flex-1"><span className="block truncate text-[11px] font-medium text-foreground">{c.name} <span className="text-muted-foreground">({c.ext})</span>{c.ext in aa && <span title={aa[c.ext] ? "Atendimento automático ligado" : "Atendimento automático desligado"} className={`ml-1 rounded px-1 text-[8px] font-semibold ${aa[c.ext] ? "bg-success/15 text-success" : "bg-warning/20 text-warning"}`}>{aa[c.ext] ? "AA" : "AA OFF"}</span>}</span><span className={`flex items-center gap-1 text-[10px] ${tone}`}><span className={`h-1.5 w-1.5 shrink-0 rounded-full ${PRES[st].dot}`} />{st === "dnd" ? `DND${dndReasons[c.ext] ? ` · ${dndReasons[c.ext]}` : ""}${presSince[c.ext] ? ` há ${formatDuration(now - presSince[c.ext]!)}` : ""}` : c.blf ? PRES[st].label : "Sem presença"}</span></span>
         </button>
         <button aria-label={`Remover ${c.name}`} onClick={() => onRemove(c.id)} className="absolute right-1 top-1 rounded-full p-1 text-muted-foreground opacity-0 hover:text-destructive group-hover:opacity-100"><Trash2 size={11} /></button>
       </li>
@@ -117,7 +117,7 @@ export function MonitorView() {
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-background">
       <TitleBar title="Monitoramento de operadores" />
-      <OpsPanel fill contacts={contacts} pres={st?.pres || {}} presSince={st?.presSince || {}} dndReasons={st?.dndReasons || {}} now={now} semaforo={st?.semaforo || DEFAULT_SEMAFORO} registered={!!st?.registered}
+      <OpsPanel fill contacts={contacts} pres={st?.pres || {}} presSince={st?.presSince || {}} dndReasons={st?.dndReasons || {}} aa={st?.aa || {}} now={now} semaforo={st?.semaforo || DEFAULT_SEMAFORO} registered={!!st?.registered}
         onCall={(ext) => nEmit("monitor-dial", ext)} onAdd={() => setAdding(true)} onRemove={(id) => nEmit("monitor-contacts", contacts.filter((c) => c.id !== id))} />
       {adding && <ContactModal onClose={() => setAdding(false)} onAdd={(c) => { nEmit("monitor-contacts", [...contacts, c]); setAdding(false); }} />}
     </div>

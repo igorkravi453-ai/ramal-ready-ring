@@ -92,7 +92,7 @@ export function historyNumber(peer: string): string {
 
 export const TELEMETRY_PORT = 50610;
 export const TELEMETRY_TTL_MS = 20_000;
-export type TelemetryPresence = { ext: string; name: string; state: Presence; reason: string; since: number; receivedAt: number };
+export type TelemetryPresence = { ext: string; name: string; state: Presence; reason: string; since: number; receivedAt: number; aa?: boolean };
 export function freshTelemetry(item: TelemetryPresence | undefined, now: number): item is TelemetryPresence {
   return !!item && now - item.receivedAt >= 0 && now - item.receivedAt < TELEMETRY_TTL_MS;
 }

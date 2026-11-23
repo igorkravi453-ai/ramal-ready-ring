@@ -166,7 +166,7 @@ function Softphone() {
   function configureTelemetry(c: Cfg, peerText: string) {
     if (!isNative() || !(c.login || c.user)) return;
     const peers = peerText.split(/[\s,;]+/).filter(Boolean).slice(0, 32);
-    nInvoke("telemetry_configure", { ext: c.login || c.user, name: c.user || c.login, peers })
+    nInvoke("telemetry_configure", { ext: c.login || c.user, name: c.user || c.login, peers, server: c.domain })
       .then(() => setTelemetryOk(true))
       .catch(() => setTelemetryOk(false));
   }
@@ -264,8 +264,8 @@ function Softphone() {
     const state: Presence = offDuty ? "offline" : dnd ? "dnd"
       : calls.some((c) => c.state === "active" || c.state === "calling" || c.state === "held") ? "busy"
       : calls.some((c) => c.state === "ringing") ? "ringing" : reg === "registered" ? "idle" : "offline";
-    nInvoke("telemetry_publish", { state, reason: dnd ? dndReason : "", since: dnd ? dndSince || 0 : 0 }).catch(() => {});
-  }, [native, cfg.login, cfg.user, reg, dnd, dndReason, dndSince, calls, offDuty]);
+    nInvoke("telemetry_publish", { state, reason: dnd ? dndReason : "", since: dnd ? dndSince || 0 : 0, aa: autoAnswer, sup: supervisor }).catch(() => {});
+  }, [native, cfg.login, cfg.user, reg, dnd, dndReason, dndSince, calls, offDuty, autoAnswer, supervisor]);
 
   const showPanel = supervisor && panelOpen && !native;
   function togglePanel() {
@@ -276,19 +276,22 @@ function Softphone() {
   const mergedPres: Record<string, Presence> = { ...pres };
   const mergedSince: Record<string, number> = { ...presSince };
   const mergedReasons: Record<string, string> = {};
+  const mergedAa: Record<string, boolean> = {};
+  for (const ext of new Set([cfg.user, cfg.login].filter(Boolean))) mergedAa[ext] = autoAnswer;
   if (dnd && dndReason) for (const ext of new Set([cfg.user, cfg.login].filter(Boolean))) mergedReasons[ext] = dndReason;
   for (const item of Object.values(telemetry)) {
     if (!freshTelemetry(item, now)) continue;
     mergedPres[item.ext] = item.state;
     mergedSince[item.ext] = item.since || item.receivedAt;
     if (item.state === "dnd" && item.reason) mergedReasons[item.ext] = item.reason;
+    if (typeof item.aa === "boolean") mergedAa[item.ext] = item.aa;
   }
   // Janela de monitoramento (desktop): recebe o estado por evento e devolve discagens/contatos.
-  const monRef = useRef<MonitorState>({ contacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, registered: false, semaforo, onTop });
-  monRef.current = { contacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, registered: reg === "registered", semaforo, onTop };
+  const monRef = useRef<MonitorState>({ contacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, aa: mergedAa, registered: false, semaforo, onTop });
+  monRef.current = { contacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, aa: mergedAa, registered: reg === "registered", semaforo, onTop };
   const dialRef = useRef<(ext: string) => void>(() => {});
   dialRef.current = (ext) => { if (reg === "registered" && calls.length < 4) call(ext); };
-  useEffect(() => { if (native && supervisor) nEmit("monitor-state", monRef.current); }, [native, supervisor, contacts, pres, presSince, reg, semaforo, onTop, telemetry, dnd, dndReason]);
+  useEffect(() => { if (native && supervisor) nEmit("monitor-state", monRef.current); }, [native, supervisor, contacts, pres, presSince, reg, semaforo, onTop, telemetry, dnd, dndReason, autoAnswer]);
   useEffect(() => {
     if (!isNative()) return;
     const offs = [
@@ -619,7 +622,7 @@ function Softphone() {
             )}
           </div>
           {showPanel && (
-            <OpsPanel contacts={contacts} pres={mergedPres} presSince={mergedSince} dndReasons={mergedReasons} now={now} semaforo={semaforo} registered={reg === "registered"}
+            <OpsPanel contacts={contacts} pres={mergedPres} presSince={mergedSince} dndReasons={mergedReasons} aa={mergedAa} now={now} semaforo={semaforo} registered={reg === "registered"}
               onCall={(ext) => dialRef.current(ext)} onAdd={() => setNewC(true)} onRemove={(id) => saveContacts(contacts.filter((c) => c.id !== id))} />
           )}
         </div>

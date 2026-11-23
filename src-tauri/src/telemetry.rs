@@ -22,6 +22,12 @@ pub struct StatePacket {
     pub reason: String,
     pub since: u64,
     pub sent: u64,
+    /// Atendimento automático ligado nesta estação.
+    #[serde(default)]
+    pub aa: bool,
+    /// Estação com painel de supervisão: os operadores passam a enviar direto (unicast) para ela.
+    #[serde(default)]
+    pub sup: bool,
 }
 
 fn now_ms() -> u64 {
@@ -33,9 +39,13 @@ fn valid_state(s: &str) -> bool {
 }
 
 /// IPv4 locais (via rotas do sistema, sem enviar pacotes) convertidos em broadcast /24.
-fn subnet_broadcasts() -> Vec<Ipv4Addr> {
+fn subnet_broadcasts(server: &str) -> Vec<Ipv4Addr> {
     let mut out = Vec::new();
-    for probe in ["8.8.8.8:80", "192.168.0.1:80", "10.0.0.1:80", "172.16.0.1:80"] {
+    // A placa que fala com o Issabel vem primeiro: é a rede real dos operadores.
+    let server_probe = if server.is_empty() { String::new() } else if server.contains(':') { server.to_string() } else { format!("{server}:5060") };
+    let probes = [server_probe.as_str(), "8.8.8.8:80", "192.168.0.1:80", "10.0.0.1:80", "172.16.0.1:80"];
+    for probe in probes {
+        if probe.is_empty() { continue; }
         let Ok(s) = UdpSocket::bind("0.0.0.0:0") else { continue };
         if s.connect(probe).is_err() { continue; }
         if let Ok(SocketAddr::V4(a)) = s.local_addr() {
@@ -56,6 +66,7 @@ pub struct Telemetry {
     sock: UdpSocket,
     instance: String,
     peers: Vec<SocketAddr>,
+    broadcasts: Vec<Ipv4Addr>,
     learned: Mutex<Vec<SocketAddr>>,
     emit: Emit,
     running: AtomicBool,
@@ -63,7 +74,7 @@ pub struct Telemetry {
 }
 
 impl Telemetry {
-    pub fn start(ext: String, name: String, peers: Vec<String>, emit: Emit) -> Result<Arc<Telemetry>, String> {
+    pub fn start(ext: String, name: String, peers: Vec<String>, server: String, emit: Emit) -> Result<Arc<Telemetry>, String> {
         let ext = ext.trim().to_string();
         if ext.is_empty() || ext.len() > 64 { return Err("Ramal inválido para telemetria".into()); }
         let sock = UdpSocket::bind(("0.0.0.0", TELEMETRY_PORT)).map_err(|e| format!("Não foi possível abrir a telemetria UDP {TELEMETRY_PORT}: {e}"))?;
@@ -78,10 +89,11 @@ impl Telemetry {
         let instance = format!("{:016x}", rand::random::<u64>());
         let packet = StatePacket {
             v: 1, instance: instance.clone(), ext, name: name.trim().chars().take(80).collect(),
-            state: "offline".into(), reason: String::new(), since: 0, sent: now_ms(),
+            state: "offline".into(), reason: String::new(), since: 0, sent: now_ms(), aa: true, sup: false,
         };
+        let broadcasts = subnet_broadcasts(server.trim().trim_start_matches("sip:"));
         let telemetry = Arc::new(Telemetry {
-            sock, instance, peers, learned: Mutex::new(Vec::new()), emit, running: AtomicBool::new(true), packet: Mutex::new(packet),
+            sock, instance, peers, broadcasts, learned: Mutex::new(Vec::new()), emit, running: AtomicBool::new(true), packet: Mutex::new(packet),
         });
         let rx = telemetry.clone();
         thread::spawn(move || rx.recv_loop());
@@ -94,15 +106,17 @@ impl Telemetry {
         let Ok(raw) = serde_json::to_vec(packet) else { return };
         let _ = self.sock.send_to(&raw, ("255.255.255.255", TELEMETRY_PORT));
         // Broadcast direcionado da sub-rede (ex.: 192.168.101.255): o Windows entrega melhor que 255.255.255.255.
-        for b in subnet_broadcasts() { let _ = self.sock.send_to(&raw, (b, TELEMETRY_PORT)); }
+        for b in &self.broadcasts { let _ = self.sock.send_to(&raw, (*b, TELEMETRY_PORT)); }
         for peer in &self.peers { let _ = self.sock.send_to(&raw, peer); }
         let learned = self.learned.lock().unwrap().clone();
         for peer in learned { let _ = self.sock.send_to(&raw, peer); }
     }
 
-    pub fn publish(&self, state: &str, reason: &str, since: u64) {
+    pub fn publish(&self, state: &str, reason: &str, since: u64, aa: bool, sup: bool) {
         if !valid_state(state) { return; }
         let mut p = self.packet.lock().unwrap();
+        p.aa = aa;
+        p.sup = sup;
         p.state = state.to_string();
         p.reason = if state == "dnd" { reason.chars().take(80).collect() } else { String::new() };
         p.since = since;
@@ -133,18 +147,31 @@ impl Telemetry {
             if src.is_ipv4() {
                 let peer = SocketAddr::new(src.ip(), TELEMETRY_PORT);
                 let mut l = self.learned.lock().unwrap();
-                if !l.contains(&peer) && l.len() < 64 { l.push(peer); }
+                let is_new = !l.contains(&peer) && l.len() < 64;
+                if is_new { l.push(peer); }
+                drop(l);
+                // Supervisor novo na rede: responde na hora, direto para ele.
+                if is_new && p.sup {
+                    let mine = self.packet.lock().unwrap().clone();
+                    if let Ok(raw) = serde_json::to_vec(&mine) { let _ = self.sock.send_to(&raw, peer); }
+                }
             }
             (self.emit)("telemetry-state", json!({
                 "ext": p.ext, "name": p.name, "state": p.state,
                 "reason": if p.state == "dnd" { p.reason } else { String::new() },
-                "since": p.since, "receivedAt": now_ms(),
+                "since": p.since, "receivedAt": now_ms(), "aa": p.aa,
             }));
         }
     }
 
+    pub fn publish_offline(&self) {
+        let (aa, sup) = { let p = self.packet.lock().unwrap(); (p.aa, p.sup) };
+        self.publish("offline", "", 0, aa, sup);
+    }
+
     pub fn stop(&self) {
-        self.publish("offline", "", 0);
+        let (aa, sup) = { let p = self.packet.lock().unwrap(); (p.aa, p.sup) };
+        self.publish("offline", "", 0, aa, sup);
         self.running.store(false, Ordering::Relaxed);
     }
 }
@@ -174,12 +201,17 @@ mod tests {
 
     #[test]
     fn packet_roundtrip_keeps_dnd_reason_without_credentials() {
-        let p = StatePacket { v: 1, instance: "pc1".into(), ext: "2102".into(), name: "Igor".into(), state: "dnd".into(), reason: "Banheiro".into(), since: 123, sent: 456 };
+        let p = StatePacket { v: 1, instance: "pc1".into(), ext: "2102".into(), name: "Igor".into(), state: "dnd".into(), reason: "Banheiro".into(), since: 123, sent: 456, aa: false, sup: true };
         let raw = serde_json::to_string(&p).unwrap();
         let decoded: StatePacket = serde_json::from_str(&raw).unwrap();
         assert_eq!(decoded.ext, "2102");
         assert_eq!(decoded.reason, "Banheiro");
+        assert!(!decoded.aa);
+        assert!(decoded.sup);
         assert!(!raw.contains("password"));
+        // Pacotes de versões anteriores (sem aa/sup) continuam aceitos.
+        let old: StatePacket = serde_json::from_str(r#"{"v":1,"instance":"x","ext":"2106","name":"","state":"idle","reason":"","since":0,"sent":0}"#).unwrap();
+        assert!(!old.aa && !old.sup);
     }
 
     #[test]
@@ -187,9 +219,9 @@ mod tests {
         let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let telemetry = Telemetry::start(
-            "2102".into(), "Igor".into(), vec![peer.local_addr().unwrap().to_string()], Box::new(|_, _| {}),
+            "2102".into(), "Igor".into(), vec![peer.local_addr().unwrap().to_string()], String::new(), Box::new(|_, _| {}),
         ).unwrap();
-        telemetry.publish("dnd", "Banheiro", 123);
+        telemetry.publish("dnd", "Banheiro", 123, false, false);
         let mut buf = [0u8; 2048];
         let packet = loop {
             let (n, _) = peer.recv_from(&mut buf).unwrap();
@@ -201,6 +233,7 @@ mod tests {
         assert_eq!(packet.state, "dnd");
         assert_eq!(packet.reason, "Banheiro");
         assert_eq!(packet.since, 123);
+        assert!(!packet.aa);
         telemetry.stop();
     }
 }
