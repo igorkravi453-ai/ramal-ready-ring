@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { checkPin, parsePresence, settlePresence, pinChangeError, trafficLight, DND_NOTIFY_GRACE_MS, EMERGENCY_CODE } from "@/lib/softphone";
-import { formatDuration, addHistory, connectHistory, finishHistory, historyNumber, freshTelemetry, HISTORY_LIMIT, TELEMETRY_PORT, DND_OFF_CODE, type HistoryEntry, type TelemetryPresence } from "@/lib/softphone";
+import { formatDuration, addHistory, connectHistory, finishHistory, historyNumber, freshCloud, cloudFromRpc, cloudFromRealtime, mergeContactsWithCloud, HISTORY_LIMIT, CLOUD_TTL_MS, DND_OFF_CODE, type HistoryEntry, type CloudPresence } from "@/lib/softphone";
 describe("app PIN", () => {
   it("factory PIN is 1234", () => expect(checkPin("1234")).toBe(true));
   it("rejects other PINs", () => expect(checkPin("0000")).toBe(false));
@@ -62,27 +62,43 @@ describe("histórico de chamadas", () => {
   it("redisca o ramal de uma chamada recebida com nome", () => expect(historyNumber("Apto 101 (2103)")).toBe("2103"));
 });
 
-describe("telemetria local", () => {
-  const item: TelemetryPresence = { ext: "2102", name: "Igor", state: "dnd", reason: "Banheiro", since: 900, receivedAt: 1_000 };
-  it("usa a porta UDP 50610", () => expect(TELEMETRY_PORT).toBe(50610));
-  it("aceita pacote fresco e expira após 20 segundos", () => {
-    expect(freshTelemetry(item, 20_999)).toBe(true);
-    expect(freshTelemetry(item, 21_000)).toBe(false);
+describe("auditoria ao vivo na nuvem", () => {
+  const item: CloudPresence = { ext: "2102", name: "Igor", state: "dnd", reason: "Banheiro", aa: false, activeCalls: 0, since: 900, receivedAt: 1_000 };
+  it("aceita presença fresca e expira após CLOUD_TTL_MS (50s)", () => {
+    expect(freshCloud(item, 1_000 + CLOUD_TTL_MS - 1)).toBe(true);
+    expect(freshCloud(item, 1_000 + CLOUD_TTL_MS)).toBe(false);
   });
   it("saída do DND continua usando *79", () => expect(DND_OFF_CODE).toBe("*79"));
-});
-
-import { centralBase, fromCentral } from "@/lib/softphone";
-describe("Gestão Central", () => {
-  it("usa a porta 8088 quando só o IP é informado", () => {
-    expect(centralBase("192.168.101.2")).toBe("http://192.168.101.2:8088");
-    expect(centralBase("http://192.168.101.2:9000/")).toBe("http://192.168.101.2:9000");
-    expect(centralBase("  ")).toBeNull();
+  it("converte linhas do RPC preservando motivo do DND, AA desligado e tempos sem depender do relógio local", () => {
+    const map = cloudFromRpc([
+      { ext: "2105", operator_name: "Supervisor", state: "dnd", dnd_reason: "Água", aa_enabled: false, active_calls: 0, age_ms: 2_000, state_age_ms: 15_000 },
+      { ext: "2106", operator_name: "SAC", state: "idle", dnd_reason: "", aa_enabled: true, active_calls: 0, age_ms: CLOUD_TTL_MS + 5_000, state_age_ms: 60_000 },
+    ], 100_000);
+    expect(map["2105"]?.state).toBe("dnd");
+    expect(map["2105"]?.reason).toBe("Água");
+    expect(map["2105"]?.aa).toBe(false);
+    expect(map["2105"]?.since).toBe(85_000);
+    expect(map["2105"]?.receivedAt).toBe(98_000);
+    expect(map["2106"]?.state).toBe("offline");
   });
-  it("mantém motivo do DND e AA desligado vindos da Central", () => {
-    const m = fromCentral([{ ext: "2105", name: "Sup", state: "dnd", reason: "Água", since: 1, aa: false, ageMs: 1000 }], 50_000);
-    expect(m["2105"]?.reason).toBe("Água");
-    expect(m["2105"]?.aa).toBe(false);
-    expect(m["2105"]?.receivedAt).toBe(49_000);
+  it("calcula duração no evento Realtime a partir dos carimbos do servidor", () => {
+    const p = cloudFromRealtime({
+      ext: "2106", operator_name: "SAC", state: "dnd", dnd_reason: "Água", aa_enabled: true, active_calls: 0,
+      state_since: "2026-11-24T11:00:00.000Z", updated_at: "2026-11-24T11:01:30.000Z",
+    }, 500_000);
+    expect(p?.reason).toBe("Água");
+    expect(p?.since).toBe(410_000);
+    expect(p?.receivedAt).toBe(500_000);
+  });
+  it("descobre estações ativas automaticamente sem duplicar contatos cadastrados", () => {
+    const cloud = cloudFromRpc([
+      { ext: "2105", operator_name: "Estação 2105", state: "idle", dnd_reason: "", aa_enabled: true, active_calls: 0, age_ms: 1_000, state_age_ms: 5_000 },
+      { ext: "2106", operator_name: "SAC", state: "dnd", dnd_reason: "Água", aa_enabled: true, active_calls: 0, age_ms: 1_000, state_age_ms: 5_000 },
+    ], 100_000);
+    const merged = mergeContactsWithCloud([{ id: "c1", name: "Sup Manual", ext: "2105", blf: true }], cloud, 100_000);
+    expect(merged).toHaveLength(2);
+    expect(merged[0]?.name).toBe("Sup Manual");
+    expect(merged[1]?.ext).toBe("2106");
+    expect(merged[1]?.auto).toBe(true);
   });
 });

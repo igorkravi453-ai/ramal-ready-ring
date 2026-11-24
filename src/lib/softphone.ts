@@ -90,43 +90,88 @@ export function historyNumber(peer: string): string {
   return (match?.[1] || peer).replace(/[^0-9*#+]/g, "").slice(0, 32);
 }
 
-export const TELEMETRY_PORT = 50610;
-export const TELEMETRY_TTL_MS = 20_000;
-export type TelemetryPresence = { ext: string; name: string; state: Presence; reason: string; since: number; receivedAt: number; aa?: boolean };
-export function freshTelemetry(item: TelemetryPresence | undefined, now: number): item is TelemetryPresence {
-  return !!item && now - item.receivedAt >= 0 && now - item.receivedAt < TELEMETRY_TTL_MS;
+/** Auditoria ao vivo via Lovable Cloud (HTTPS / Realtime). */
+export const APP_VERSION = "0.3.0";
+export const CLOUD_HEARTBEAT_MS = 20_000;
+export const CLOUD_TTL_MS = 50_000;
+const PRESENCE_STATES: readonly Presence[] = ["unknown", "offline", "idle", "ringing", "busy", "dnd"];
+
+export type CloudPresence = {
+  ext: string;
+  name: string;
+  state: Presence;
+  reason: string;
+  aa: boolean;
+  activeCalls: number;
+  since: number;
+  receivedAt: number;
+};
+
+export function freshCloud(item: CloudPresence | undefined, now: number): boolean {
+  return !!item && now - item.receivedAt >= 0 && now - item.receivedAt < CLOUD_TTL_MS;
 }
 
-/** Gestão Central (servidor HTTP local em outro .exe). */
-export const CENTRAL_PORT = 8088;
-export function centralBase(text: string): string | null {
-  const t = text.trim().split(/[\s,;]+/)[0] ?? "";
-  if (!t) return null;
-  try {
-    const u = new URL(/^https?:\/\//i.test(t) ? t : `http://${t}`);
-    if (!u.hostname) return null;
-    if (!u.port) u.port = String(CENTRAL_PORT);
-    return `${u.protocol}//${u.hostname}:${u.port}`;
-  } catch { return null; }
-}
-/** Converte a lista da Central; a idade vem do relógio da Central, evitando diferença de horário entre PCs. */
-export function fromCentral(list: unknown, now: number): Record<string, TelemetryPresence> {
-  const out: Record<string, TelemetryPresence> = {};
-  if (!Array.isArray(list)) return out;
-  const states: Presence[] = ["unknown", "offline", "idle", "ringing", "busy", "dnd"];
-  for (const raw of list) {
+/** Converte linhas do RPC list_operator_presence; usa idades calculadas no servidor para evitar diferença de relógio entre PCs. */
+export function cloudFromRpc(rows: unknown, now: number): Record<string, CloudPresence> {
+  const out: Record<string, CloudPresence> = {};
+  if (!Array.isArray(rows)) return out;
+  for (const raw of rows) {
     if (!raw || typeof raw !== "object") continue;
     const o = raw as Record<string, unknown>;
-    const ext = typeof o["ext"] === "string" ? o["ext"] : "";
+    const ext = typeof o["ext"] === "string" ? o["ext"].trim() : "";
     const state = o["state"] as Presence;
-    if (!ext || !states.includes(state)) continue;
-    const age = typeof o["ageMs"] === "number" ? o["ageMs"] : 0;
+    if (!ext || !PRESENCE_STATES.includes(state)) continue;
+    const ageMs = typeof o["age_ms"] === "number" && Number.isFinite(o["age_ms"]) ? Math.max(0, o["age_ms"]) : 0;
+    const stateAgeMs = typeof o["state_age_ms"] === "number" && Number.isFinite(o["state_age_ms"]) ? Math.max(0, o["state_age_ms"]) : 0;
+    const stale = ageMs >= CLOUD_TTL_MS;
+    const resolvedState: Presence = stale ? "offline" : state;
     out[ext] = {
-      ext, name: typeof o["name"] === "string" ? o["name"] : "", state,
-      reason: state === "dnd" && typeof o["reason"] === "string" ? o["reason"] : "",
-      since: typeof o["since"] === "number" ? o["since"] : 0, receivedAt: now - age,
-      aa: typeof o["aa"] === "boolean" ? o["aa"] : true,
+      ext,
+      name: typeof o["operator_name"] === "string" ? o["operator_name"] : "",
+      state: resolvedState,
+      reason: resolvedState === "dnd" && typeof o["dnd_reason"] === "string" ? o["dnd_reason"] : "",
+      aa: typeof o["aa_enabled"] === "boolean" ? o["aa_enabled"] : true,
+      activeCalls: resolvedState === "busy" && typeof o["active_calls"] === "number" ? o["active_calls"] : 0,
+      since: now - stateAgeMs,
+      receivedAt: now - ageMs,
     };
   }
   return out;
+}
+
+/** Converte um evento Realtime (INSERT/UPDATE) em presença local sem depender do relógio do computador. */
+export function cloudFromRealtime(row: unknown, now: number): CloudPresence | null {
+  if (!row || typeof row !== "object") return null;
+  const o = row as Record<string, unknown>;
+  const ext = typeof o["ext"] === "string" ? o["ext"].trim() : "";
+  const state = o["state"] as Presence;
+  if (!ext || !PRESENCE_STATES.includes(state)) return null;
+  const updatedMs = typeof o["updated_at"] === "string" ? Date.parse(o["updated_at"]) : NaN;
+  const sinceMs = typeof o["state_since"] === "string" ? Date.parse(o["state_since"]) : NaN;
+  const stateAgeMs = Number.isFinite(updatedMs) && Number.isFinite(sinceMs) ? Math.max(0, updatedMs - sinceMs) : 0;
+  return {
+    ext,
+    name: typeof o["operator_name"] === "string" ? o["operator_name"] : "",
+    state,
+    reason: state === "dnd" && typeof o["dnd_reason"] === "string" ? o["dnd_reason"] : "",
+    aa: typeof o["aa_enabled"] === "boolean" ? o["aa_enabled"] : true,
+    activeCalls: state === "busy" && typeof o["active_calls"] === "number" ? o["active_calls"] : 0,
+    since: now - stateAgeMs,
+    receivedAt: now,
+  };
+}
+
+export type AuditContact = { id: string; name: string; ext: string; blf: boolean; auto?: boolean };
+
+/** Une os contatos salvos pelo supervisor com todas as estações ativas na nuvem (zero cadastro manual). */
+export function mergeContactsWithCloud(contacts: AuditContact[], cloud: Record<string, CloudPresence>, now: number): AuditContact[] {
+  const seen = new Set(contacts.map((c) => c.ext));
+  const extras: AuditContact[] = [];
+  for (const item of Object.values(cloud)) {
+    if (seen.has(item.ext) || !freshCloud(item, now)) continue;
+    seen.add(item.ext);
+    extras.push({ id: `cloud-${item.ext}`, name: item.name || item.ext, ext: item.ext, blf: true, auto: true });
+  }
+  extras.sort((a, b) => a.ext.localeCompare(b.ext, undefined, { numeric: true }));
+  return [...contacts, ...extras];
 }

@@ -1,12 +1,24 @@
 import { useEffect, useState } from "react";
 import { Plus, Trash2, X, Minus, Square } from "lucide-react";
-import { formatDuration, trafficLight, type Presence } from "@/lib/softphone";
-import { nEmit, nListen, setOnTop, winAction } from "@/lib/native-sip";
+import { formatDuration, freshCloud, mergeContactsWithCloud, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
+import { useCloudPresenceMonitor } from "@/lib/cloud-presence";
+import { isNative, nEmit, nListen, setOnTop, winAction } from "@/lib/native-sip";
 
-export type Contact = { id: string; name: string; ext: string; blf: boolean };
+export type Contact = AuditContact;
 export type Semaforo = { on: boolean; green: number; yellow: number };
 export const DEFAULT_SEMAFORO: Semaforo = { on: false, green: 5, yellow: 10 };
-export type MonitorState = { contacts: Contact[]; pres: Record<string, Presence>; presSince: Record<string, number>; dndReasons: Record<string, string>; aa?: Record<string, boolean>; registered: boolean; semaforo: Semaforo; onTop: boolean };
+export type MonitorState = {
+  contacts: Contact[];
+  pres: Record<string, Presence>;
+  presSince: Record<string, number>;
+  dndReasons: Record<string, string>;
+  aa?: Record<string, boolean>;
+  activeCalls?: Record<string, number>;
+  cloudLive?: boolean;
+  registered: boolean;
+  semaforo: Semaforo;
+  onTop: boolean;
+};
 
 export const PRES: Record<Presence, { label: string; dot: string }> = {
   idle: { label: "Livre", dot: "bg-success" },
@@ -34,15 +46,17 @@ export function presenceCounts(contacts: Contact[], pres: Record<string, Presenc
 
 function initials(n: string) { return n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?"; }
 
-export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, now, semaforo, onCall, onAdd, onRemove, registered, fill }: {
-  contacts: Contact[]; pres: Record<string, Presence>; presSince: Record<string, number>; dndReasons?: Record<string, string>; aa?: Record<string, boolean>; now: number; semaforo: Semaforo;
+export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, activeCalls = {}, cloudLive = false, now, semaforo, onCall, onAdd, onRemove, registered, fill }: {
+  contacts: Contact[]; pres: Record<string, Presence>; presSince: Record<string, number>; dndReasons?: Record<string, string>; aa?: Record<string, boolean>; activeCalls?: Record<string, number>; cloudLive?: boolean; now: number; semaforo: Semaforo;
   onCall: (ext: string) => void; onAdd: () => void; onRemove: (id: string) => void; registered: boolean; fill?: boolean;
 }) {
   const [filter, setFilter] = useState<"all" | "alert">("all");
   const counts = presenceCounts(contacts, pres);
   const order: Presence[] = ["dnd", "ringing", "busy", "idle", "unknown", "offline"];
   const p = (c: Contact): Presence => c.blf ? pres[c.ext] || "unknown" : "unknown";
-  const list = contacts.filter((c) => filter === "all" || ["dnd", "busy", "ringing"].includes(p(c))).sort((a, b) => order.indexOf(p(a)) - order.indexOf(p(b)));
+  const list = contacts
+    .filter((c) => filter === "all" || ["dnd", "busy", "ringing"].includes(p(c)) || aa[c.ext] === false)
+    .sort((a, b) => order.indexOf(p(a)) - order.indexOf(p(b)));
   const dndList = list.filter((c) => p(c) === "dnd");
   const rest = list.filter((c) => p(c) !== "dnd");
   const inCall = counts.busy + counts.ringing;
@@ -52,20 +66,33 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
   const card = (c: Contact) => {
     const st = p(c);
     const tone = st === "idle" ? "text-success" : st === "dnd" ? "text-destructive" : st === "busy" ? "text-primary" : st === "ringing" ? "text-warning" : "text-muted-foreground";
+    const since = presSince[c.ext];
+    const callCount = activeCalls[c.ext] || 0;
+    const statusLine = st === "dnd"
+      ? `DND${dndReasons[c.ext] ? ` · ${dndReasons[c.ext]}` : ""}${since ? ` há ${formatDuration(now - since)}` : ""}`
+      : st === "busy"
+        ? `Em ligação${callCount > 1 ? ` (${callCount})` : ""}${since ? ` · ${formatDuration(now - since)}` : ""}`
+        : c.blf ? PRES[st].label : "Sem presença";
     return (
-      <li key={c.id} className={`group relative rounded-lg border bg-secondary/40 px-2 py-1.5 transition hover:bg-secondary ${st === "dnd" ? (presSince[c.ext] && now - presSince[c.ext]! > 15 * 60_000 ? "border-destructive animate-pulse" : "border-destructive/70") : "border-border"}`}>
+      <li key={c.id} className={`group relative rounded-lg border bg-secondary/40 px-2 py-1.5 transition hover:bg-secondary ${st === "dnd" ? (since && now - since > 15 * 60_000 ? "border-destructive animate-pulse" : "border-destructive/70") : aa[c.ext] === false ? "border-warning/60" : "border-border"}`}>
         <button onClick={() => onCall(c.ext)} title={`Ligar para ${c.ext}`} className="flex w-full items-center gap-2 pr-4 text-left">
           <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent font-display text-[9px] text-foreground">{initials(c.name)}</span>
-          <span className="min-w-0 flex-1"><span className="block truncate text-[11px] font-medium text-foreground">{c.name} <span className="text-muted-foreground">({c.ext})</span>{c.ext in aa && <span title={aa[c.ext] ? "Atendimento automático ligado" : "Atendimento automático desligado"} className={`ml-1 rounded px-1 text-[8px] font-semibold ${aa[c.ext] ? "bg-success/15 text-success" : "bg-warning/20 text-warning"}`}>{aa[c.ext] ? "AA" : "AA OFF"}</span>}</span><span className={`flex items-center gap-1 text-[10px] ${tone}`}><span className={`h-1.5 w-1.5 shrink-0 rounded-full ${PRES[st].dot}`} />{st === "dnd" ? `DND${dndReasons[c.ext] ? ` · ${dndReasons[c.ext]}` : ""}${presSince[c.ext] ? ` há ${formatDuration(now - presSince[c.ext]!)}` : ""}` : c.blf ? PRES[st].label : "Sem presença"}</span></span>
+          <span className="min-w-0 flex-1"><span className="flex items-center gap-1 text-[11px] font-medium text-foreground"><span className="min-w-0 truncate">{c.name} <span className="text-muted-foreground">({c.ext})</span></span>{c.ext in aa && <span title={aa[c.ext] ? "Atendimento automático ligado" : "Atendimento automático desligado"} className={`shrink-0 rounded px-1 text-[8px] font-semibold ${aa[c.ext] ? "bg-success/15 text-success" : "bg-warning/20 text-warning"}`}>{aa[c.ext] ? "AA" : "AA OFF"}</span>}</span><span className={`flex items-center gap-1 text-[10px] ${tone}`}><span className={`h-1.5 w-1.5 shrink-0 rounded-full ${PRES[st].dot}`} /><span className="truncate tabular-nums">{statusLine}</span></span></span>
         </button>
-        <button aria-label={`Remover ${c.name}`} onClick={() => onRemove(c.id)} className="absolute right-1 top-1 rounded-full p-1 text-muted-foreground opacity-0 hover:text-destructive group-hover:opacity-100"><Trash2 size={11} /></button>
+        {!c.auto && <button aria-label={`Remover ${c.name}`} onClick={() => onRemove(c.id)} className="absolute right-1 top-1 rounded-full p-1 text-muted-foreground opacity-0 hover:text-destructive group-hover:opacity-100"><Trash2 size={11} /></button>}
       </li>
     );
   };
   return (
     <section className={`flex min-h-0 w-full flex-1 flex-col bg-card p-3 ${fill ? "h-full" : "h-[600px] rounded-3xl border border-border shadow-[var(--shadow-phone)]"}`}>
       <div className="flex items-center gap-2">
-        <h2 className="min-w-0 flex-1 truncate font-display text-sm font-semibold text-foreground">Operadores</h2>
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <h2 className="truncate font-display text-sm font-semibold text-foreground">Operadores</h2>
+          <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-medium ${cloudLive ? "bg-success/15 text-success" : "bg-warning/15 text-warning"}`}>
+            <span className={`h-1.5 w-1.5 rounded-full ${cloudLive ? "bg-success" : "bg-warning animate-pulse"}`} />
+            {cloudLive ? "Ao vivo" : "Conectando"}
+          </span>
+        </div>
         <div className="flex shrink-0 gap-1 text-[10px]">
           {(["all", "alert"] as const).map((f) => <button key={f} onClick={() => setFilter(f)} className={`rounded-md px-1.5 py-1 ${filter === f ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-secondary"}`}>{f === "all" ? "Todos" : "Alertas"}</button>)}
           <button onClick={onAdd} aria-label="Adicionar contato" className="flex items-center gap-0.5 rounded-md px-1.5 py-1 text-primary hover:bg-primary/10"><Plus size={12} />Contato</button>
@@ -80,11 +107,11 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-secondary/40 px-2.5 py-1 text-[10px]">
         {ticker.map(([k, n, l]) => <span key={k} className={`flex items-center gap-1 ${k === "idle" ? "text-success" : k === "offline" ? "text-muted-foreground" : k === "busy" ? "text-primary" : "text-destructive"}`}><span className={`h-1.5 w-1.5 rounded-full ${PRES[k].dot}`} />{l}: {n}</span>)}
       </div>
-      {!registered && <p className="mt-2 text-[11px] text-muted-foreground">Registre o ramal para atualizar os status.</p>}
+      {!registered && !cloudLive && <p className="mt-2 text-[11px] text-muted-foreground">Aguardando conexão para atualizar os status.</p>}
       <div className="mt-2 min-h-0 flex-1 overflow-y-auto pr-0.5">
-        {list.length === 0 && <p className="py-10 text-center text-xs text-muted-foreground">Nenhum contato. Clique em “Contato” para adicionar.</p>}
-        {dndList.length > 0 && <ul className="mb-1.5 grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-1.5 rounded-lg border border-destructive/50 bg-destructive/5 p-1">{dndList.map(card)}</ul>}
-        <ul className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-1.5">{rest.map(card)}</ul>
+        {list.length === 0 && <p className="py-10 text-center text-xs text-muted-foreground">Nenhuma estação ativa no momento. Assim que um operador abrir o Softphone ele aparece aqui automaticamente.</p>}
+        {dndList.length > 0 && <ul className="mb-1.5 grid grid-cols-[repeat(auto-fill,minmax(175px,1fr))] gap-1.5 rounded-lg border border-destructive/50 bg-destructive/5 p-1">{dndList.map(card)}</ul>}
+        <ul className="grid grid-cols-[repeat(auto-fill,minmax(175px,1fr))] gap-1.5">{rest.map(card)}</ul>
       </div>
     </section>
   );
@@ -101,25 +128,59 @@ export function ContactModal({ onClose, onAdd }: { onClose: () => void; onAdd: (
   );
 }
 
-/** Janela separada de monitoramento: espelha o estado do telefone via eventos do app. */
+/** Janela separada de monitoramento: no desktop espelha o telefone; no navegador conecta direto na nuvem. */
 export function MonitorView() {
+  const [native, setNative] = useState(false);
   const [st, setSt] = useState<MonitorState | null>(null);
+  const [webContacts, setWebContacts] = useState<Contact[]>([]);
   const [now, setNow] = useState(() => Date.now());
   const [adding, setAdding] = useState(false);
+  const cloud = useCloudPresenceMonitor(!native);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
   useEffect(() => {
+    if (!isNative()) {
+      try { setWebContacts(JSON.parse(localStorage.getItem("contacts") || "[]")); } catch {}
+      return;
+    }
+    setNative(true);
     let off: (() => void) | undefined;
     nListen<MonitorState>("monitor-state", setSt).then((f) => { off = f; nEmit("monitor-ready"); });
     return () => off?.();
   }, []);
   useEffect(() => { if (st) setOnTop(st.onTop); }, [st?.onTop]);
+
+  if (!native) {
+    const mergedContacts = mergeContactsWithCloud(webContacts, cloud.items, now);
+    const pres: Record<string, Presence> = {};
+    const presSince: Record<string, number> = {};
+    const dndReasons: Record<string, string> = {};
+    const aa: Record<string, boolean> = {};
+    const activeCalls: Record<string, number> = {};
+    for (const item of Object.values(cloud.items)) {
+      const online = freshCloud(item, now);
+      pres[item.ext] = online ? item.state : "offline";
+      presSince[item.ext] = item.since;
+      if (online && item.state === "dnd" && item.reason) dndReasons[item.ext] = item.reason;
+      if (online) aa[item.ext] = item.aa;
+      if (online && item.activeCalls > 0) activeCalls[item.ext] = item.activeCalls;
+    }
+    const saveWeb = (list: Contact[]) => { setWebContacts(list); localStorage.setItem("contacts", JSON.stringify(list)); };
+    return (
+      <div className="flex h-screen flex-col overflow-hidden bg-background">
+        <OpsPanel fill contacts={mergedContacts} pres={pres} presSince={presSince} dndReasons={dndReasons} aa={aa} activeCalls={activeCalls} cloudLive={cloud.live} now={now} semaforo={DEFAULT_SEMAFORO} registered={false}
+          onCall={() => {}} onAdd={() => setAdding(true)} onRemove={(id) => saveWeb(webContacts.filter((c) => c.id !== id))} />
+        {adding && <ContactModal onClose={() => setAdding(false)} onAdd={(c) => { saveWeb([...webContacts, c]); setAdding(false); }} />}
+      </div>
+    );
+  }
+
   const contacts = st?.contacts || [];
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-background">
       <TitleBar title="Monitoramento de operadores" />
-      <OpsPanel fill contacts={contacts} pres={st?.pres || {}} presSince={st?.presSince || {}} dndReasons={st?.dndReasons || {}} aa={st?.aa || {}} now={now} semaforo={st?.semaforo || DEFAULT_SEMAFORO} registered={!!st?.registered}
-        onCall={(ext) => nEmit("monitor-dial", ext)} onAdd={() => setAdding(true)} onRemove={(id) => nEmit("monitor-contacts", contacts.filter((c) => c.id !== id))} />
-      {adding && <ContactModal onClose={() => setAdding(false)} onAdd={(c) => { nEmit("monitor-contacts", [...contacts, c]); setAdding(false); }} />}
+      <OpsPanel fill contacts={contacts} pres={st?.pres || {}} presSince={st?.presSince || {}} dndReasons={st?.dndReasons || {}} aa={st?.aa || {}} activeCalls={st?.activeCalls || {}} cloudLive={!!st?.cloudLive} now={now} semaforo={st?.semaforo || DEFAULT_SEMAFORO} registered={!!st?.registered}
+        onCall={(ext) => nEmit("monitor-dial", ext)} onAdd={() => setAdding(true)} onRemove={(id) => nEmit("monitor-contacts", contacts.filter((c) => !c.auto && c.id !== id))} />
+      {adding && <ContactModal onClose={() => setAdding(false)} onAdd={(c) => { nEmit("monitor-contacts", [...contacts.filter((x) => !x.auto), c]); setAdding(false); }} />}
     </div>
   );
 }

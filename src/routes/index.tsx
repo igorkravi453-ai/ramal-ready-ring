@@ -2,7 +2,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { Phone, PhoneOff, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, ShieldCheck, PanelRightClose, PanelRightOpen, LogOut, Power, Plus, Pause, Play, Siren, Bell, Pin, History as HistoryIcon, ArrowDownLeft, ArrowUpRight } from "lucide-react";
 import { z } from "zod";
-import { checkPin, pinChangeError, parsePresence, settlePresence, DEFAULT_PIN, DND_ON_CODE, DND_OFF_CODE, DND_REASONS, EMERGENCY_CODE, formatDuration, addHistory, connectHistory, finishHistory, historyNumber, freshTelemetry, centralBase, fromCentral, HISTORY_LIMIT, type HistoryEntry, type Presence, type TelemetryPresence } from "@/lib/softphone";
+import { APP_VERSION, checkPin, pinChangeError, parsePresence, settlePresence, DEFAULT_PIN, DND_ON_CODE, DND_OFF_CODE, DND_REASONS, EMERGENCY_CODE, formatDuration, addHistory, connectHistory, finishHistory, historyNumber, freshCloud, mergeContactsWithCloud, HISTORY_LIMIT, type HistoryEntry, type Presence } from "@/lib/softphone";
+import { publishOperatorPresence, useCloudPresenceMonitor, useCloudPresencePublisher } from "@/lib/cloud-presence";
 import { keyTone, incomingAlert } from "@/lib/sounds";
 import { isNative, nInvoke, nListen, nEmit, setOnTop, openMonitor, closeMonitor } from "@/lib/native-sip";
 import { Modal, TitleBar, OpsPanel, ContactModal, MonitorView, presenceCounts, DEFAULT_SEMAFORO, type Contact, type Semaforo, type MonitorState } from "@/components/softphone-ui";
@@ -50,6 +51,7 @@ const input = "mt-1 w-full rounded-lg border border-input bg-secondary px-3 py-1
 
 function Softphone() {
   const [cfg, setCfg] = useState<Cfg>(EMPTY);
+  const [savedCfg, setSavedCfg] = useState<Cfg>(EMPTY);
   const [showCfg, setShowCfg] = useState(false);
   const [cfgErr, setCfgErr] = useState("");
   const [reg, setReg] = useState<RegState>("off");
@@ -89,9 +91,6 @@ function Softphone() {
   const [dndBusy, setDndBusy] = useState(false);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [showHistory, setShowHistory] = useState(false);
-  const [telemetry, setTelemetry] = useState<Record<string, TelemetryPresence>>({});
-  const [telemetryPeers, setTelemetryPeers] = useState("");
-  const [telemetryOk, setTelemetryOk] = useState<boolean | null>(null);
 
   const subsRef = useRef<Record<string, any>>({});
   const uaRef = useRef<any>(null);
@@ -163,12 +162,6 @@ function Softphone() {
     return parsePresence(body, inCall ? "busy" : presRef.current[ext] || "unknown");
   }
 
-  function configureTelemetry(c: Cfg, peerText: string) {
-    if (!isNative() || !(c.login || c.user)) return;
-    // O status agora vai para a Gestão Central (HTTP); a antiga telemetria UDP fica desligada.
-    void peerText;
-  }
-
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
   useEffect(() => {
     if (!isNative()) return;
@@ -190,10 +183,6 @@ function Softphone() {
         if (p.state) updPres(p.ext, p.state);
         else if (p.body) updPres(p.ext, presenceFromBody(p.ext, p.body));
       }),
-      nListen<TelemetryPresence>("telemetry-state", (p) => {
-        if (!p.ext) return;
-        setTelemetry((current) => ({ ...current, [p.ext]: { ...p, receivedAt: Date.now() } }));
-      }),
     ];
     return () => { offs.forEach((o) => o.then((f) => f())); };
     // Eventos nativos usam refs para não recriar as inscrições a cada NOTIFY.
@@ -208,7 +197,7 @@ function Softphone() {
     if (saved) {
       try {
         const parsed = cfgSchema.safeParse(JSON.parse(saved));
-        if (parsed.success) { setCfg(parsed.data); if (!off) connect(parsed.data); }
+        if (parsed.success) { setCfg(parsed.data); setSavedCfg(parsed.data); if (!off) connect(parsed.data); }
         else setShowCfg(true);
       } catch { setShowCfg(true); }
     } else setShowCfg(true);
@@ -225,11 +214,6 @@ function Softphone() {
       const savedHistory = JSON.parse(localStorage.getItem("callHistory") || "[]");
       if (Array.isArray(savedHistory)) { historyRef.current = savedHistory.slice(0, HISTORY_LIMIT); setHistory(historyRef.current); }
     } catch {}
-    const savedPeers = localStorage.getItem("centralUrl") || "";
-    setTelemetryPeers(savedPeers);
-    if (saved && isNative()) {
-      try { const parsed = cfgSchema.safeParse(JSON.parse(saved)); if (parsed.success) configureTelemetry(parsed.data, savedPeers); } catch {}
-    }
     return () => { uaRef.current?.stop(); if (isNative()) nInvoke("sip_unregister"); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -257,57 +241,59 @@ function Softphone() {
   useEffect(() => { if (audioRef.current) audioRef.current.volume = volume / 100; }, [volume]);
   useEffect(() => { if (native) nInvoke("sip_audio", { speaker: volume, mic: micVol, muted }); }, [native, volume, micVol, muted]);
   useEffect(() => { if (gainRef.current) gainRef.current.gain.value = micVol / 100; }, [micVol]);
+
+  const ownExt = (savedCfg.login || savedCfg.user).trim();
+  const activeCallCount = calls.filter((c) => c.state === "active" || c.state === "calling" || c.state === "held").length;
+  const ownPresence: Presence = offDuty ? "offline" : dnd ? "dnd"
+    : activeCallCount > 0 ? "busy"
+    : calls.some((c) => c.state === "ringing") ? "ringing"
+    : reg === "registered" ? "idle" : "offline";
+  const cloudOk = useCloudPresencePublisher(
+    ownExt ? { ext: ownExt, name: savedCfg.user || savedCfg.login, state: ownPresence, reason: dnd ? dndReason : "", aa: autoAnswer, activeCalls: activeCallCount } : null,
+    !!offDuty,
+  );
+  const cloudMonitor = useCloudPresenceMonitor(supervisor);
+
   useEffect(() => {
-    if (!native || !(cfg.login || cfg.user)) return;
-    const state: Presence = offDuty ? "offline" : dnd ? "dnd"
-      : calls.some((c) => c.state === "active" || c.state === "calling" || c.state === "held") ? "busy"
-      : calls.some((c) => c.state === "ringing") ? "ringing" : reg === "registered" ? "idle" : "offline";
-    const base = centralBase(telemetryPeers);
-    if (!base) { setTelemetryOk(null); return; }
-    const body = JSON.stringify({ ext: cfg.login || cfg.user, name: cfg.user || cfg.login, state, reason: dnd ? dndReason : "", since: dnd ? dndSince || 0 : 0, aa: autoAnswer, sup: supervisor });
-    // text/plain evita a pré-verificação do navegador; repete a cada 5 s para a Central saber que a estação está viva.
-    const send = () => fetch(`${base}/api/status`, { method: "POST", headers: { "Content-Type": "text/plain" }, body })
-      .then((r) => setTelemetryOk(r.ok)).catch(() => setTelemetryOk(false));
-    send();
-    const t = setInterval(send, 5000);
-    return () => clearInterval(t);
-  }, [native, cfg.login, cfg.user, reg, dnd, dndReason, dndSince, calls, offDuty, autoAnswer, supervisor, telemetryPeers]);
-  useEffect(() => {
-    const base = centralBase(telemetryPeers);
-    if (!native || !supervisor || !base) return;
-    let alive = true;
-    const poll = () => fetch(`${base}/api/status`).then((r) => r.json())
-      .then((list) => { if (alive) setTelemetry(fromCentral(list, Date.now())); }).catch(() => {});
-    poll();
-    const t = setInterval(poll, 2000);
-    return () => { alive = false; clearInterval(t); };
-  }, [native, supervisor, telemetryPeers]);
+    if (!ownExt) return;
+    const onLeave = () => {
+      void publishOperatorPresence({ ext: ownExt, name: savedCfg.user || savedCfg.login, state: "offline", reason: "", aa: autoRef.current, activeCalls: 0 });
+    };
+    window.addEventListener("beforeunload", onLeave);
+    return () => window.removeEventListener("beforeunload", onLeave);
+  }, [ownExt, savedCfg.user, savedCfg.login]);
 
   const showPanel = supervisor && panelOpen && !native;
   function togglePanel() {
     if (native) { openMonitor(onTop); return; }
     const n = !panelOpen; setPanelOpen(n); localStorage.setItem("panelOpen", n ? "1" : "0");
   }
-  // A telemetria fresca complementa o BLF; após 20 s sem pacotes, volta a valer o SIP.
+  // Auditoria em tempo real na nuvem complementa o BLF e descobre estações automaticamente.
+  const mergedContacts = mergeContactsWithCloud(contacts, cloudMonitor.items, now);
   const mergedPres: Record<string, Presence> = { ...pres };
   const mergedSince: Record<string, number> = { ...presSince };
   const mergedReasons: Record<string, string> = {};
   const mergedAa: Record<string, boolean> = {};
+  const mergedActiveCalls: Record<string, number> = {};
   for (const ext of new Set([cfg.user, cfg.login].filter(Boolean))) mergedAa[ext] = autoAnswer;
   if (dnd && dndReason) for (const ext of new Set([cfg.user, cfg.login].filter(Boolean))) mergedReasons[ext] = dndReason;
-  for (const item of Object.values(telemetry)) {
-    if (!freshTelemetry(item, now)) continue;
-    mergedPres[item.ext] = item.state;
-    mergedSince[item.ext] = item.since || item.receivedAt;
-    if (item.state === "dnd" && item.reason) mergedReasons[item.ext] = item.reason;
-    if (typeof item.aa === "boolean") mergedAa[item.ext] = item.aa;
+  for (const item of Object.values(cloudMonitor.items)) {
+    if (freshCloud(item, now)) {
+      mergedPres[item.ext] = item.state;
+      mergedSince[item.ext] = item.since;
+      if (item.state === "dnd" && item.reason) mergedReasons[item.ext] = item.reason;
+      mergedAa[item.ext] = item.aa;
+      if (item.activeCalls > 0) mergedActiveCalls[item.ext] = item.activeCalls;
+    } else if (!mergedPres[item.ext] || mergedPres[item.ext] === "unknown") {
+      mergedPres[item.ext] = "offline";
+    }
   }
   // Janela de monitoramento (desktop): recebe o estado por evento e devolve discagens/contatos.
-  const monRef = useRef<MonitorState>({ contacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, aa: mergedAa, registered: false, semaforo, onTop });
-  monRef.current = { contacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, aa: mergedAa, registered: reg === "registered", semaforo, onTop };
+  const monRef = useRef<MonitorState>({ contacts: mergedContacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, aa: mergedAa, activeCalls: mergedActiveCalls, cloudLive: false, registered: false, semaforo, onTop });
+  monRef.current = { contacts: mergedContacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, aa: mergedAa, activeCalls: mergedActiveCalls, cloudLive: cloudMonitor.live, registered: reg === "registered", semaforo, onTop };
   const dialRef = useRef<(ext: string) => void>(() => {});
   dialRef.current = (ext) => { if (reg === "registered" && calls.length < 4) call(ext); };
-  useEffect(() => { if (native && supervisor) nEmit("monitor-state", monRef.current); }, [native, supervisor, contacts, pres, presSince, reg, semaforo, onTop, telemetry, dnd, dndReason, autoAnswer]);
+  useEffect(() => { if (native && supervisor) nEmit("monitor-state", monRef.current); }, [native, supervisor, contacts, pres, presSince, reg, semaforo, onTop, cloudMonitor.items, cloudMonitor.live, dnd, dndReason, autoAnswer]);
   useEffect(() => {
     if (!isNative()) return;
     const offs = [
@@ -518,16 +504,14 @@ function Softphone() {
     if (pinError) { setPwErr(pinError); return; }
     if (pw.next) { setAppPin(pw.next); localStorage.setItem("appPin", pw.next); }
     localStorage.setItem("alertVol", String(alertVol));
-    localStorage.setItem("centralUrl", telemetryPeers.trim());
     const next = checked.data;
-    setCfg(next); localStorage.setItem("sipcfg", JSON.stringify(next));
-    configureTelemetry(next, telemetryPeers);
+    setCfg(next); setSavedCfg(next); localStorage.setItem("sipcfg", JSON.stringify(next));
     setPw({ current: "", next: "", confirmation: "" }); setPwErr(""); setCfgErr(""); setShowCfg(false);
     if (!offDuty) connect(next);
   }
 
   const statusTxt = { off: "Desconectado", connecting: "Conectando…", registered: "Registrado", failed: "Falha" }[reg];
-  const counts = presenceCounts(contacts, mergedPres);
+  const counts = presenceCounts(mergedContacts, mergedPres);
   const dot = { off: "bg-muted-foreground", connecting: "bg-warning", registered: "bg-success", failed: "bg-destructive" }[reg];
 
   const busyCall = calls.length > 0;
@@ -638,7 +622,7 @@ function Softphone() {
             )}
           </div>
           {showPanel && (
-            <OpsPanel contacts={contacts} pres={mergedPres} presSince={mergedSince} dndReasons={mergedReasons} aa={mergedAa} now={now} semaforo={semaforo} registered={reg === "registered"}
+            <OpsPanel contacts={mergedContacts} pres={mergedPres} presSince={mergedSince} dndReasons={mergedReasons} aa={mergedAa} activeCalls={mergedActiveCalls} cloudLive={cloudMonitor.live} now={now} semaforo={semaforo} registered={reg === "registered"}
               onCall={(ext) => dialRef.current(ext)} onAdd={() => setNewC(true)} onRemove={(id) => saveContacts(contacts.filter((c) => c.id !== id))} />
           )}
         </div>
@@ -660,13 +644,17 @@ function Softphone() {
             </div>
 
             <div className="rounded-lg border border-border px-3 py-2 text-xs text-foreground">
-              <label className="block text-muted-foreground">Endereço da Central de Gestão
-                <input value={telemetryPeers} maxLength={120} placeholder="Ex.: 192.168.101.2" onChange={(e) => setTelemetryPeers(e.target.value)} className={input} />
-              </label>
-              <p className="mt-1 text-[10px] text-muted-foreground">IP do computador com o programa Gestão Central aberto. Só envia status, motivo do DND e AA; chamadas continuam no Issabel.</p>
-              {native && (() => { const base = centralBase(telemetryPeers); const n = Object.values(telemetry).filter((t) => freshTelemetry(t, now)).length; return (
-                <p className={`mt-1 text-[10px] ${telemetryOk ? "text-success" : "text-warning"}`}>Versão 0.2.0 · {!base ? "Central não configurada" : telemetryOk ? `🟢 Central conectada (${base})` : `🔴 Central sem resposta (${base})`}{supervisor && telemetryOk ? ` · ${n} estação(ões)` : ""}</p>
-              ); })()}
+              <p className="font-medium text-foreground">Auditoria ao vivo (automática)</p>
+              <p className="mt-0.5 text-[10px] text-muted-foreground">Envia apenas status, motivo do DND e AA pela nuvem (HTTPS). Sem configuração de IP; chamadas continuam direto no Issabel.</p>
+              {(() => {
+                const onlineStations = Object.values(cloudMonitor.items).filter((t) => freshCloud(t, now) && t.state !== "offline").length;
+                const statusLabel = !ownExt ? "Informe o ramal para sincronizar" : cloudOk === true ? "Conectado ao vivo" : cloudOk === false ? "Sem resposta da nuvem" : "Conectando…";
+                return (
+                  <p className={`mt-1 text-[10px] ${cloudOk ? "text-success" : "text-warning"}`}>
+                    Versão {APP_VERSION} · {statusLabel}{supervisor && cloudMonitor.live ? ` · ${onlineStations} estação(ões) online` : ""}
+                  </p>
+                );
+              })()}
             </div>
 
             <details className="rounded-lg border border-border px-3 py-2 text-xs text-muted-foreground">
