@@ -112,13 +112,16 @@ impl Media {
             let (stop, paused, play, sock, remote, ctl, out_rate) = (stop.clone(), paused.clone(), play.clone(), sock.clone(), remote.clone(), ctl.clone(), out_rate.clone());
             thread::spawn(move || {
                 let mut buf = [0u8; 2048];
-                let mut learned = false;
                 while !stop.load(Ordering::Relaxed) {
                     let Ok((n, src)) = sock.recv_from(&mut buf) else { continue };
                     if n < 12 || buf[0] >> 6 != 2 { continue; }
-                    if !learned { *remote.lock().unwrap() = src; learned = true; }
                     // Continua drenando os pacotes em espera, sem acumular áudio antigo.
                     if paused.load(Ordering::Relaxed) { continue; }
+                    // RTP simétrico: acompanha a porta ativa do Issabel mesmo após hold/unhold ou re-INVITE.
+                    if !src.ip().is_unspecified() && src.port() != 0 {
+                        let mut rem = remote.lock().unwrap();
+                        if *rem != src { *rem = src; }
+                    }
                     let rpt = buf[1] & 0x7f;
                     if rpt != 0 && rpt != 8 { continue; }
                     let mut off = 12 + (buf[0] & 0x0f) as usize * 4;
@@ -152,6 +155,7 @@ impl Media {
     }
 
     pub fn update_remote(&self, addr: SocketAddr) {
+        if addr.ip().is_unspecified() || addr.port() == 0 { return; }
         *self.remote.lock().unwrap() = addr;
     }
 

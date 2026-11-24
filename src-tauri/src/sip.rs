@@ -121,15 +121,24 @@ pub fn digest(chal: &str, method: &str, uri: &str, login: &str, pass: &str) -> S
 }
 
 // ---------- SDP ----------
-pub fn sdp(ip: &str, port: u16, pts: &[u8]) -> String { sdp_direction(ip, port, pts, "sendrecv") }
+pub fn sdp(ip: &str, port: u16, pts: &[u8]) -> String {
+    let id = (rand::random::<u32>() / 2).max(1);
+    sdp_session(ip, port, pts, "sendrecv", id, 1)
+}
 
-fn sdp_direction(ip: &str, port: u16, pts: &[u8], direction: &str) -> String {
-    let id = rand::random::<u32>() / 2;
+fn sdp_session(ip: &str, port: u16, pts: &[u8], direction: &str, sess_id: u32, sess_ver: u32) -> String {
     let list: Vec<String> = pts.iter().map(|p| p.to_string()).collect();
-    let mut s = format!("v=0\r\no=- {id} {id} IN IP4 {ip}\r\ns=Softphone\r\nc=IN IP4 {ip}\r\nt=0 0\r\nm=audio {port} RTP/AVP {} 101\r\n", list.join(" "));
+    let mut s = format!("v=0\r\no=- {sess_id} {sess_ver} IN IP4 {ip}\r\ns=Softphone\r\nc=IN IP4 {ip}\r\nt=0 0\r\nm=audio {port} RTP/AVP {} 101\r\n", list.join(" "));
     for p in pts { s += &format!("a=rtpmap:{p} {}/8000\r\n", if *p == 8 { "PCMA" } else { "PCMU" }); }
     s += &format!("a=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-16\r\na=ptime:20\r\na={direction}\r\n");
     s
+}
+
+fn answer_direction(remote_sdp: &str, local_held: bool) -> &'static str {
+    if remote_sdp.lines().any(|l| l.trim() == "a=inactive") { return "inactive"; }
+    if remote_sdp.lines().any(|l| l.trim() == "a=sendonly") { return if local_held { "inactive" } else { "recvonly" }; }
+    if remote_sdp.lines().any(|l| l.trim() == "a=recvonly") { return "sendonly"; }
+    if local_held { "sendonly" } else { "sendrecv" }
 }
 /// Retorna (endereço RTP remoto, payload G.711 escolhido).
 pub fn parse_sdp(body: &str) -> Option<(SocketAddr, u8)> {
@@ -150,14 +159,15 @@ pub fn parse_sdp(body: &str) -> Option<(SocketAddr, u8)> {
 // ---------- Engine ----------
 #[derive(Clone)]
 struct OutReq {
-    method: String, ruri: String, to: String, to_tag: Option<String>, call_id: String, from_tag: String,
+    method: String, ruri: String, from: Option<String>, to: String, to_tag: Option<String>, call_id: String, from_tag: String,
     cseq: u32, branch: String, extra: Vec<String>, body: String, ctype: String, tries: u8,
 }
 
 struct Call {
-    call_id: String, local_tag: String, remote_tag: Option<String>, remote_uri: String, target: String,
+    call_id: String, local_tag: String, local_uri: String, remote_tag: Option<String>, remote_uri: String, target: String,
     cseq: u32, incoming: bool, invite: Option<(Msg, SocketAddr)>, established: bool, peer: String,
     service: bool, cancelled: bool, held: bool, media: Option<Media>, rtp: Option<UdpSocket>, rtp_port: u16, local_sdp: String,
+    sdp_id: u32, sdp_ver: u32, pt: u8,
 }
 
 struct Sub { call_id: String, from_tag: String, to_tag: Option<String>, cseq: u32, refresh: Instant }
@@ -223,9 +233,10 @@ impl Engine {
 
     fn build(&self, r: &OutReq, auth: Option<String>) -> String {
         let to_tag = r.to_tag.as_ref().map(|t| format!(";tag={t}")).unwrap_or_default();
+        let from = r.from.as_deref().map(str::to_string).unwrap_or_else(|| self.aor());
         let mut s = format!(
             "{m} {ruri} SIP/2.0\r\nVia: SIP/2.0/UDP {local};branch={b};rport\r\nMax-Forwards: 70\r\nFrom: <{aor}>;tag={ft}\r\nTo: <{to}>{to_tag}\r\nCall-ID: {cid}\r\nCSeq: {cseq} {m}\r\nContact: <sip:{user}@{local};transport=udp>\r\nUser-Agent: Softphone Issabel\r\nAllow: INVITE, ACK, CANCEL, BYE, OPTIONS, NOTIFY, INFO\r\n",
-            m = r.method, ruri = r.ruri, local = self.local(), b = r.branch, aor = self.aor(), ft = r.from_tag,
+            m = r.method, ruri = r.ruri, local = self.local(), b = r.branch, aor = from, ft = r.from_tag,
             to = r.to, cid = r.call_id, cseq = r.cseq, user = self.user(),
         );
         if let Some(a) = auth { s += &a; s += "\r\n"; }
@@ -246,7 +257,7 @@ impl Engine {
     fn send_register(&self, i: &mut Inner, expires: u32) {
         i.reg_cseq += 1;
         let r = OutReq {
-            method: "REGISTER".into(), ruri: format!("sip:{}", self.domain), to: self.aor(), to_tag: None,
+            method: "REGISTER".into(), ruri: format!("sip:{}", self.domain), from: None, to: self.aor(), to_tag: None,
             call_id: i.reg_call_id.clone(), from_tag: i.reg_tag.clone(), cseq: i.reg_cseq, branch: Self::new_branch(),
             extra: vec![format!("Expires: {expires}")], body: String::new(), ctype: String::new(), tries: 0,
         };
@@ -262,7 +273,7 @@ impl Engine {
         sub.cseq += 1;
         sub.refresh = Instant::now() + Duration::from_secs((SUB_EXPIRES - 60) as u64);
         let r = OutReq {
-            method: "SUBSCRIBE".into(), ruri: uri.clone(), to: uri, to_tag: sub.to_tag.clone(), call_id: sub.call_id.clone(),
+            method: "SUBSCRIBE".into(), ruri: uri.clone(), from: None, to: uri, to_tag: sub.to_tag.clone(), call_id: sub.call_id.clone(),
             from_tag: sub.from_tag.clone(), cseq: sub.cseq, branch: Self::new_branch(),
             extra: vec!["Event: dialog".into(), "Accept: application/dialog-info+xml".into(), format!("Expires: {expires}")],
             body: String::new(), ctype: String::new(), tries: 0,
@@ -373,18 +384,21 @@ impl Engine {
                 let is_active = i.active_call.as_deref() == Some(req.call_id.as_str());
                 let Some(c) = i.calls.get_mut(&req.call_id) else { return };
                 if (200..300).contains(&code) {
-                    c.remote_tag = m.h("to").and_then(tag_of);
+                    if let Some(t) = m.h("to").and_then(tag_of) { c.remote_tag = Some(t); }
                     if let Some(ct) = m.h("contact") { c.target = uri_of(ct); }
                     c.established = true;
-                    let ack = OutReq { method: "ACK".into(), ruri: c.target.clone(), to: c.remote_uri.clone(), to_tag: c.remote_tag.clone(),
+                    let ack = OutReq { method: "ACK".into(), ruri: c.target.clone(), from: Some(c.local_uri.clone()), to: c.remote_uri.clone(), to_tag: c.remote_tag.clone(),
                         call_id: c.call_id.clone(), from_tag: c.local_tag.clone(), cseq, branch: Self::new_branch(),
                         extra: vec![], body: String::new(), ctype: String::new(), tries: 0 };
                     let raw = self.build(&ack, None);
                     self.send(&raw, self.server);
                     if c.cancelled { drop(i); self.hangup(Some(&req.call_id)); return; }
                     if !c.service {
+                        if let Some((addr, pt)) = parse_sdp(&m.body) {
+                            c.pt = pt;
+                            if let Some(media) = &c.media { media.update_remote(addr); }
+                        }
                         if let Some(media) = &c.media {
-                            if let Some((addr, _)) = parse_sdp(&m.body) { media.update_remote(addr); }
                             media.pause(c.held || !is_active);
                         } else if is_active && !c.held {
                             self.start_media(c, &m.body);
@@ -427,6 +441,7 @@ impl Engine {
     fn start_media(&self, c: &mut Call, body: &str) {
         let Some((addr, pt)) = parse_sdp(body) else { return };
         let Some(sock) = c.rtp.take() else { return };
+        c.pt = pt;
         c.media = Some(Media::start(sock, addr, pt, self.ctl.clone()));
     }
 
@@ -468,8 +483,20 @@ impl Engine {
             "INVITE" => {
                 let cid = m.call_id();
                 if let Some(c) = i.calls.get_mut(&cid) {
-                    // re-INVITE (espera/refresh): responde com o SDP local atual.
-                    let (tag, body) = (c.local_tag.clone(), c.local_sdp.clone());
+                    // re-INVITE (espera/refresh/mudança de mídia): atualiza endereço RTP remoto e responde com SDP válido.
+                    if let Some((addr, pt)) = parse_sdp(&m.body) {
+                        c.pt = pt;
+                        if let Some(media) = &c.media { media.update_remote(addr); }
+                    }
+                    let body = if c.rtp_port > 0 {
+                        let dir = answer_direction(&m.body, c.held);
+                        c.sdp_ver += 1;
+                        c.local_sdp = sdp_session(&self.ip, c.rtp_port, &[c.pt], dir, c.sdp_id, c.sdp_ver);
+                        c.local_sdp.clone()
+                    } else {
+                        c.local_sdp.clone()
+                    };
+                    let tag = c.local_tag.clone();
                     self.respond(&m, src, 200, "OK", Some(&tag), if body.is_empty() { None } else { Some(body) });
                     return;
                 }
@@ -480,6 +507,7 @@ impl Engine {
                 if let Some(active) = i.active_call.clone() { let _ = self.set_held(&mut i, &active, true); }
                 let tag = rand_hex(10);
                 let from = m.h("from").unwrap_or("").to_string();
+                let local_uri = m.h("to").map(uri_of).filter(|u| !u.is_empty()).unwrap_or_else(|| self.aor());
                 let remote_uri = uri_of(&from);
                 let disp = from.split('<').next().unwrap_or("").trim().trim_matches('"').to_string();
                 let num = user_of(&remote_uri);
@@ -487,15 +515,23 @@ impl Engine {
                 self.respond(&m, src, 100, "Trying", None, None);
                 self.respond(&m, src, 180, "Ringing", Some(&tag), None);
                 i.calls.insert(cid.clone(), Call {
-                    call_id: cid.clone(), local_tag: tag, remote_tag: tag_of(&from), remote_uri: remote_uri.clone(),
+                    call_id: cid.clone(), local_tag: tag, local_uri, remote_tag: tag_of(&from), remote_uri: remote_uri.clone(),
                     target: m.h("contact").map(uri_of).unwrap_or(remote_uri), cseq: 0, incoming: true,
                     invite: Some((m, src)), established: false, peer: peer.clone(), service: false, cancelled: false,
                     held: false, media: None, rtp: None, rtp_port: 0, local_sdp: String::new(),
+                    sdp_id: (rand::random::<u32>() / 2).max(1), sdp_ver: 0, pt: 0,
                 });
                 i.active_call = Some(cid.clone());
                 (self.emit)("sip-call", json!({"id": cid, "state": "incoming", "peer": peer}));
             }
-            "ACK" => {}
+            "ACK" => {
+                if let Some(c) = i.calls.get_mut(&m.call_id()) {
+                    if let Some((addr, pt)) = parse_sdp(&m.body) {
+                        c.pt = pt;
+                        if let Some(media) = &c.media { media.update_remote(addr); }
+                    }
+                }
+            }
             "BYE" => {
                 self.respond(&m, src, 200, "OK", None, None);
                 if let Some(c) = i.calls.remove(&m.call_id()) {
@@ -523,12 +559,13 @@ impl Engine {
         if c.held == held { return Ok(()); }
         // Mantém o mesmo socket RTP e os mesmos streams de áudio: retomar só reativa o fluxo.
         if let Some(media) = &c.media { media.pause(held); }
-        let pt = parse_sdp(&c.local_sdp).map(|(_, p)| p).unwrap_or(0);
-        c.local_sdp = sdp_direction(&self.ip, c.rtp_port, &[pt], if held { "sendonly" } else { "sendrecv" });
+        // RFC 3264: mantém o mesmo sess-id da chamada e incrementa sess-version a cada re-INVITE.
+        c.sdp_ver += 1;
+        c.local_sdp = sdp_session(&self.ip, c.rtp_port, &[c.pt], if held { "sendonly" } else { "sendrecv" }, c.sdp_id, c.sdp_ver);
         c.cseq += 1;
         c.held = held;
         let r = OutReq {
-            method: "INVITE".into(), ruri: c.target.clone(), to: c.remote_uri.clone(), to_tag: c.remote_tag.clone(),
+            method: "INVITE".into(), ruri: c.target.clone(), from: Some(c.local_uri.clone()), to: c.remote_uri.clone(), to_tag: c.remote_tag.clone(),
             call_id: c.call_id.clone(), from_tag: c.local_tag.clone(), cseq: c.cseq, branch: Self::new_branch(),
             extra: vec![], body: c.local_sdp.clone(), ctype: "application/sdp".into(), tries: 0,
         };
@@ -544,22 +581,28 @@ impl Engine {
         if i.calls.len() >= 4 { return Err("Limite de 4 chamadas atingido".into()); }
         if service && i.calls.values().any(|c| !c.service) { return Err("Não é possível usar códigos durante uma chamada".into()); }
         if !service {
-            if let Some(active) = i.active_call.clone() { self.set_held(&mut i, &active, true)?; }
+            if let Some(active) = i.active_call.clone() {
+                if i.calls.get(&active).map(|c| c.established).unwrap_or(false) {
+                    self.set_held(&mut i, &active, true)?;
+                }
+            }
         }
         let rtp = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
         let port = rtp.local_addr().map_err(|e| e.to_string())?.port();
         let uri = format!("sip:{target}@{}", self.domain);
         let call_id = format!("{}@softphone", rand_hex(20));
         let tag = rand_hex(10);
-        let offer = sdp(&self.ip, port, &[0, 8]);
+        let sdp_id = (rand::random::<u32>() / 2).max(1);
+        let offer = sdp_session(&self.ip, port, &[0, 8], "sendrecv", sdp_id, 1);
         i.calls.insert(call_id.clone(), Call {
-            call_id: call_id.clone(), local_tag: tag.clone(), remote_tag: None, remote_uri: uri.clone(), target: uri.clone(),
+            call_id: call_id.clone(), local_tag: tag.clone(), local_uri: self.aor(), remote_tag: None, remote_uri: uri.clone(), target: uri.clone(),
             cseq: 1, incoming: false, invite: None, established: false, peer: target.to_string(), service, cancelled: false,
             held: false, media: None, rtp: Some(rtp), rtp_port: port, local_sdp: offer.clone(),
+            sdp_id, sdp_ver: 1, pt: 0,
         });
         if !service { i.active_call = Some(call_id.clone()); }
         let r = OutReq {
-            method: "INVITE".into(), ruri: uri.clone(), to: uri, to_tag: None, call_id: call_id.clone(), from_tag: tag, cseq: 1,
+            method: "INVITE".into(), ruri: uri.clone(), from: None, to: uri, to_tag: None, call_id: call_id.clone(), from_tag: tag, cseq: 1,
             branch: Self::new_branch(), extra: vec![], body: offer, ctype: "application/sdp".into(), tries: 0,
         };
         self.send_req(&mut i, r);
@@ -571,7 +614,9 @@ impl Engine {
         let mut i = self.inner.lock().unwrap();
         let id = id.map(str::to_string).or_else(|| i.active_call.clone()).ok_or("Sem chamada")?;
         if let Some(active) = i.active_call.clone() {
-            if active != id { self.set_held(&mut i, &active, true)?; }
+            if active != id && i.calls.get(&active).map(|c| c.established).unwrap_or(false) {
+                self.set_held(&mut i, &active, true)?;
+            }
         }
         i.active_call = Some(id.clone());
         let c = i.calls.get_mut(&id).ok_or("Sem chamada")?;
@@ -580,7 +625,9 @@ impl Engine {
         let rtp = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
         let port = rtp.local_addr().map_err(|e| e.to_string())?.port();
         let pt = parse_sdp(&inv.body).map(|(_, p)| p).unwrap_or(0);
-        let body = sdp(&self.ip, port, &[pt]);
+        c.pt = pt;
+        c.sdp_ver = 1;
+        let body = sdp_session(&self.ip, port, &[pt], "sendrecv", c.sdp_id, c.sdp_ver);
         c.rtp = Some(rtp);
         c.rtp_port = port;
         c.local_sdp = body.clone();
@@ -597,7 +644,9 @@ impl Engine {
         let mut i = self.inner.lock().unwrap();
         if !i.calls.contains_key(id) { return Err("Chamada não encontrada".into()); }
         if let Some(active) = i.active_call.clone() {
-            if active != id { self.set_held(&mut i, &active, true)?; }
+            if active != id && i.calls.get(&active).map(|c| c.established).unwrap_or(false) {
+                self.set_held(&mut i, &active, true)?;
+            }
         }
         i.active_call = Some(id.to_string());
         self.set_held(&mut i, id, false)
@@ -617,7 +666,7 @@ impl Engine {
         if c.established {
             c.cseq += 1;
             let bye = OutReq {
-                method: "BYE".into(), ruri: c.target.clone(), to: c.remote_uri.clone(), to_tag: c.remote_tag.clone(),
+                method: "BYE".into(), ruri: c.target.clone(), from: Some(c.local_uri.clone()), to: c.remote_uri.clone(), to_tag: c.remote_tag.clone(),
                 call_id: c.call_id.clone(), from_tag: c.local_tag.clone(), cseq: c.cseq, branch: Self::new_branch(),
                 extra: vec![], body: String::new(), ctype: String::new(), tries: 0,
             };
@@ -682,9 +731,11 @@ mod tests {
     }
     #[test]
     fn hold_and_resume_use_sdp_directions() {
-        let held = sdp_direction("192.168.1.20", 12000, &[0], "sendonly");
-        let resumed = sdp_direction("192.168.1.20", 12000, &[0], "sendrecv");
+        let held = sdp_session("192.168.1.20", 12000, &[8], "sendonly", 4242, 2);
+        let resumed = sdp_session("192.168.1.20", 12000, &[8], "sendrecv", 4242, 3);
+        assert!(held.contains("o=- 4242 2 IN IP4 192.168.1.20\r\n"));
         assert!(held.contains("a=sendonly\r\n"));
+        assert!(resumed.contains("o=- 4242 3 IN IP4 192.168.1.20\r\n"));
         assert!(resumed.contains("a=sendrecv\r\n"));
     }
 
@@ -745,5 +796,41 @@ mod tests {
         assert!(i.calls.contains_key(&id));
         assert!(i.calls[&id].held);
         assert!(i.calls[&id].established);
+    }
+
+    #[test]
+    fn hold_and_resume_preserve_sdp_session_id_increment_version_and_keep_pcma() {
+        let e = test_engine();
+        let id = e.call("2103", false).unwrap();
+        let req = e.inner.lock().unwrap().pending.get(&format!("{id} INVITE")).cloned().unwrap();
+        let body = sdp("127.0.0.1", 14000, &[8]);
+        let raw = format!("SIP/2.0 200 OK\r\nCall-ID: {id}\r\nCSeq: {} INVITE\r\nTo: <sip:2103@192.168.200.11>;tag=remote\r\nContact: <sip:2103@192.168.200.11>\r\n\r\n{body}", req.cseq);
+        e.on_response(Msg::parse(&raw).unwrap());
+
+        let sess_id = e.inner.lock().unwrap().calls[&id].sdp_id;
+        e.hold(&id).unwrap();
+        let hold_req = e.inner.lock().unwrap().pending.get(&format!("{id} INVITE")).cloned().unwrap();
+        assert!(hold_req.body.contains(&format!("o=- {sess_id} 2 IN IP4")));
+        assert!(hold_req.body.contains("a=sendonly\r\n"));
+        assert!(hold_req.body.contains("a=rtpmap:8 PCMA/8000\r\n"));
+
+        e.resume(&id).unwrap();
+        let resume_req = e.inner.lock().unwrap().pending.get(&format!("{id} INVITE")).cloned().unwrap();
+        assert!(resume_req.body.contains(&format!("o=- {sess_id} 3 IN IP4")));
+        assert!(resume_req.body.contains("a=sendrecv\r\n"));
+        assert!(resume_req.body.contains("a=rtpmap:8 PCMA/8000\r\n"));
+    }
+
+    #[test]
+    fn resume_works_while_second_call_is_still_ringing() {
+        let e = test_engine();
+        let first = e.call("2103", false).unwrap();
+        establish_outgoing(&e, &first);
+        let _second = e.call("2104", false).unwrap();
+        assert!(e.inner.lock().unwrap().calls[&first].held);
+        e.resume(&first).unwrap();
+        let i = e.inner.lock().unwrap();
+        assert!(!i.calls[&first].held);
+        assert_eq!(i.active_call.as_deref(), Some(first.as_str()));
     }
 }
