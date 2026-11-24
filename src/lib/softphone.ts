@@ -91,7 +91,7 @@ export function historyNumber(peer: string): string {
 }
 
 /** Auditoria ao vivo via Lovable Cloud (HTTPS / Realtime). */
-export const APP_VERSION = "0.3.0";
+export const APP_VERSION = "0.4.0";
 export const CLOUD_HEARTBEAT_MS = 20_000;
 export const CLOUD_TTL_MS = 50_000;
 const PRESENCE_STATES: readonly Presence[] = ["unknown", "offline", "idle", "ringing", "busy", "dnd"];
@@ -174,4 +174,31 @@ export function mergeContactsWithCloud(contacts: AuditContact[], cloud: Record<s
   }
   extras.sort((a, b) => a.ext.localeCompare(b.ext, undefined, { numeric: true }));
   return [...contacts, ...extras];
+}
+
+export type DialKeyCommand =
+  | { action: "digit"; value: string }
+  | { action: "backspace" }
+  | { action: "clear" }
+  | { action: "call" };
+
+/** Classifica teclas físicas para discagem rápida contínua no Softphone. */
+export function classifyDialKey(
+  key: string,
+  mods: { ctrl?: boolean; meta?: boolean; alt?: boolean } = {},
+): DialKeyCommand | null {
+  if (mods.ctrl || mods.meta || mods.alt) return null;
+  if (/^[0-9*#+]$/.test(key)) return { action: "digit", value: key };
+  if (key === "Backspace") return { action: "backspace" };
+  if (key === "Escape") return { action: "clear" };
+  if (key === "Enter") return { action: "call" };
+  return null;
+}
+
+export function isEditableElement(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as { tagName?: string; isContentEditable?: boolean };
+  if (el.isContentEditable) return true;
+  const tag = (el.tagName || "").toUpperCase();
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
 }

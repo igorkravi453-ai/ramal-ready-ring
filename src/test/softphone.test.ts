@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { checkPin, parsePresence, settlePresence, pinChangeError, trafficLight, DND_NOTIFY_GRACE_MS, EMERGENCY_CODE } from "@/lib/softphone";
+import { checkPin, parsePresence, settlePresence, pinChangeError, trafficLight, classifyDialKey, isEditableElement, DND_NOTIFY_GRACE_MS, EMERGENCY_CODE } from "@/lib/softphone";
 import { formatDuration, addHistory, connectHistory, finishHistory, historyNumber, freshCloud, cloudFromRpc, cloudFromRealtime, mergeContactsWithCloud, HISTORY_LIMIT, CLOUD_TTL_MS, DND_OFF_CODE, type HistoryEntry, type CloudPresence } from "@/lib/softphone";
+import { parseInteraction, interactionSummary, QUICK_MESSAGES, QUICK_REACTIONS, INTERACTION_MAX_PAYLOAD } from "@/lib/interactions";
 describe("app PIN", () => {
   it("factory PIN is 1234", () => expect(checkPin("1234")).toBe(true));
   it("rejects other PINs", () => expect(checkPin("0000")).toBe(false));
@@ -100,5 +101,57 @@ describe("auditoria ao vivo na nuvem", () => {
     expect(merged[0]?.name).toBe("Sup Manual");
     expect(merged[1]?.ext).toBe("2106");
     expect(merged[1]?.auto).toBe(true);
+  });
+});
+
+describe("discagem rápida contínua pelo teclado", () => {
+  it("captura dígitos, *, #, +, Backspace, Escape e Enter sem modificadores", () => {
+    expect(classifyDialKey("5")).toEqual({ action: "digit", value: "5" });
+    expect(classifyDialKey("*")).toEqual({ action: "digit", value: "*" });
+    expect(classifyDialKey("#")).toEqual({ action: "digit", value: "#" });
+    expect(classifyDialKey("+")).toEqual({ action: "digit", value: "+" });
+    expect(classifyDialKey("Backspace")).toEqual({ action: "backspace" });
+    expect(classifyDialKey("Escape")).toEqual({ action: "clear" });
+    expect(classifyDialKey("Enter")).toEqual({ action: "call" });
+  });
+  it("ignora letras e atalhos com Ctrl/Meta/Alt", () => {
+    expect(classifyDialKey("a")).toBeNull();
+    expect(classifyDialKey("1", { ctrl: true })).toBeNull();
+    expect(classifyDialKey("Enter", { alt: true })).toBeNull();
+    expect(classifyDialKey("5", { meta: true })).toBeNull();
+  });
+  it("identifica campos editáveis para não duplicar digitação", () => {
+    expect(isEditableElement({ tagName: "INPUT" } as unknown as EventTarget)).toBe(true);
+    expect(isEditableElement({ tagName: "TEXTAREA" } as unknown as EventTarget)).toBe(true);
+    expect(isEditableElement({ tagName: "BUTTON" } as unknown as EventTarget)).toBe(false);
+    expect(isEditableElement({ tagName: "DIV", isContentEditable: true } as unknown as EventTarget)).toBe(true);
+  });
+});
+
+describe("interações ao vivo do supervisor", () => {
+  it("faz parse de cutucada, mensagem, reação e remoção de DND com limite de tamanho", () => {
+    const msg = parseInteraction({
+      id: "int-1", target_ext: "2106", sender_ext: "2102", sender_name: "Gerente",
+      kind: "message", payload: "x".repeat(INTERACTION_MAX_PAYLOAD + 20),
+      created_at: "2026-11-24T15:00:00.000Z", acknowledged_at: null,
+    });
+    expect(msg?.targetExt).toBe("2106");
+    expect(msg?.payload).toHaveLength(INTERACTION_MAX_PAYLOAD);
+    expect(msg?.acknowledgedAt).toBeNull();
+
+    const clear = parseInteraction({
+      id: "int-2", target_ext: "2106", sender_ext: "2102", sender_name: "Gerente",
+      kind: "clear_dnd", payload: "",
+      created_at: "2026-11-24T15:00:00.000Z", acknowledged_at: "2026-11-24T15:00:05.000Z",
+    });
+    expect(clear?.kind).toBe("clear_dnd");
+    expect(clear?.acknowledgedAt).not.toBeNull();
+    expect(interactionSummary({ kind: "clear_dnd", payload: "" })).toBe("Encerrar DND");
+    expect(interactionSummary({ kind: "nudge", payload: "" })).toBe("Cutucada");
+  });
+  it("rejeita tipos desconhecidos e mantém atalhos prontos de mensagem e reação", () => {
+    expect(parseInteraction({ id: "bad", target_ext: "2106", kind: "unknown_cmd" })).toBeNull();
+    expect(QUICK_MESSAGES.length).toBeGreaterThanOrEqual(3);
+    expect(QUICK_REACTIONS.map((r) => r.emoji)).toEqual(["👍", "⏰", "⚠️"]);
   });
 });

@@ -11,3 +11,20 @@ const DTMF: Record<string, [number, number]> = { "1": [697, 1209], "2": [697, 13
 export function keyTone(k: string, volume = 100) { const f = DTMF[k]; if (f) tone(f, 0, 0.09, 0.08 * volume / 100); }
 /** Aviso de chamada entrando: dois bipes curtos ascendentes. */
 export function incomingAlert(volume = 100) { const v = 0.2 * volume / 100; tone([880], 0, 0.15, v); tone([1320], 0.2, 0.22, v); }
+/** Cutucada do supervisor: três pulsos rápidos para chamar atenção. */
+export function nudgeAlert(volume = 100) {
+  const v = 0.22 * volume / 100;
+  tone([988], 0, 0.11, v);
+  tone([1318], 0.14, 0.11, v);
+  tone([988, 1318], 0.28, 0.18, v);
+}
+/** Mensagem rápida do supervisor: dois tons suaves. */
+export function messageAlert(volume = 100) {
+  const v = 0.16 * volume / 100;
+  tone([660], 0, 0.12, v);
+  tone([880], 0.14, 0.16, v);
+}
+/** Reação rápida do supervisor: toque curto e discreto. */
+export function reactionAlert(volume = 100) {
+  tone([1046], 0, 0.09, 0.12 * volume / 100);
+}

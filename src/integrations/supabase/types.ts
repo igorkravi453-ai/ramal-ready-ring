@@ -14,6 +14,39 @@ export type Database = {
   }
   public: {
     Tables: {
+      operator_interactions: {
+        Row: {
+          acknowledged_at: string | null
+          created_at: string
+          id: string
+          kind: string
+          payload: string
+          sender_ext: string
+          sender_name: string
+          target_ext: string
+        }
+        Insert: {
+          acknowledged_at?: string | null
+          created_at?: string
+          id?: string
+          kind: string
+          payload?: string
+          sender_ext?: string
+          sender_name?: string
+          target_ext: string
+        }
+        Update: {
+          acknowledged_at?: string | null
+          created_at?: string
+          id?: string
+          kind?: string
+          payload?: string
+          sender_ext?: string
+          sender_name?: string
+          target_ext?: string
+        }
+        Relationships: []
+      }
       operator_presence: {
         Row: {
           aa_enabled: boolean

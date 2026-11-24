@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
-import { Plus, Trash2, X, Minus, Square } from "lucide-react";
+import { Plus, Trash2, X, Minus, Square, MessageSquare } from "lucide-react";
 import { formatDuration, freshCloud, mergeContactsWithCloud, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
 import { useCloudPresenceMonitor } from "@/lib/cloud-presence";
+import { useSupervisorInteractions } from "@/lib/interactions";
+import { InteractionModal } from "@/components/interaction-ui";
 import { isNative, nEmit, nListen, setOnTop, winAction } from "@/lib/native-sip";
 
 export type Contact = AuditContact;
@@ -15,6 +17,8 @@ export type MonitorState = {
   aa?: Record<string, boolean>;
   activeCalls?: Record<string, number>;
   cloudLive?: boolean;
+  senderExt?: string;
+  senderName?: string;
   registered: boolean;
   semaforo: Semaforo;
   onTop: boolean;
@@ -46,11 +50,13 @@ export function presenceCounts(contacts: Contact[], pres: Record<string, Presenc
 
 function initials(n: string) { return n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?"; }
 
-export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, activeCalls = {}, cloudLive = false, now, semaforo, onCall, onAdd, onRemove, registered, fill }: {
-  contacts: Contact[]; pres: Record<string, Presence>; presSince: Record<string, number>; dndReasons?: Record<string, string>; aa?: Record<string, boolean>; activeCalls?: Record<string, number>; cloudLive?: boolean; now: number; semaforo: Semaforo;
+export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, activeCalls = {}, cloudLive = false, senderExt = "", senderName = "Supervisão", now, semaforo, onCall, onAdd, onRemove, registered, fill }: {
+  contacts: Contact[]; pres: Record<string, Presence>; presSince: Record<string, number>; dndReasons?: Record<string, string>; aa?: Record<string, boolean>; activeCalls?: Record<string, number>; cloudLive?: boolean; senderExt?: string; senderName?: string; now: number; semaforo: Semaforo;
   onCall: (ext: string) => void; onAdd: () => void; onRemove: (id: string) => void; registered: boolean; fill?: boolean;
 }) {
   const [filter, setFilter] = useState<"all" | "alert">("all");
+  const [interactTarget, setInteractTarget] = useState<Contact | null>(null);
+  const latestInteractions = useSupervisorInteractions(true);
   const counts = presenceCounts(contacts, pres);
   const order: Presence[] = ["dnd", "ringing", "busy", "idle", "unknown", "offline"];
   const p = (c: Contact): Presence => c.blf ? pres[c.ext] || "unknown" : "unknown";
@@ -73,13 +79,26 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
       : st === "busy"
         ? `Em ligação${callCount > 1 ? ` (${callCount})` : ""}${since ? ` · ${formatDuration(now - since)}` : ""}`
         : c.blf ? PRES[st].label : "Sem presença";
+    const lastSent = latestInteractions[c.ext];
+    const pendingAck = !!lastSent && !lastSent.acknowledgedAt;
     return (
       <li key={c.id} className={`group relative rounded-lg border bg-secondary/40 px-2 py-1.5 transition hover:bg-secondary ${st === "dnd" ? (since && now - since > 15 * 60_000 ? "border-destructive animate-pulse" : "border-destructive/70") : aa[c.ext] === false ? "border-warning/60" : "border-border"}`}>
-        <button onClick={() => onCall(c.ext)} title={`Ligar para ${c.ext}`} className="flex w-full items-center gap-2 pr-4 text-left">
+        <button onClick={() => onCall(c.ext)} title={`Ligar para ${c.ext}`} className="flex w-full items-center gap-2 pr-7 text-left">
           <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent font-display text-[9px] text-foreground">{initials(c.name)}</span>
           <span className="min-w-0 flex-1"><span className="flex items-center gap-1 text-[11px] font-medium text-foreground"><span className="min-w-0 truncate">{c.name} <span className="text-muted-foreground">({c.ext})</span></span>{c.ext in aa && <span title={aa[c.ext] ? "Atendimento automático ligado" : "Atendimento automático desligado"} className={`shrink-0 rounded px-1 text-[8px] font-semibold ${aa[c.ext] ? "bg-success/15 text-success" : "bg-warning/20 text-warning"}`}>{aa[c.ext] ? "AA" : "AA OFF"}</span>}</span><span className={`flex items-center gap-1 text-[10px] ${tone}`}><span className={`h-1.5 w-1.5 shrink-0 rounded-full ${PRES[st].dot}`} /><span className="truncate tabular-nums">{statusLine}</span></span></span>
         </button>
-        {!c.auto && <button aria-label={`Remover ${c.name}`} onClick={() => onRemove(c.id)} className="absolute right-1 top-1 rounded-full p-1 text-muted-foreground opacity-0 hover:text-destructive group-hover:opacity-100"><Trash2 size={11} /></button>}
+        <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
+          {!c.auto && <button aria-label={`Remover ${c.name}`} onClick={() => onRemove(c.id)} className="rounded-full p-1 text-muted-foreground opacity-0 hover:text-destructive group-hover:opacity-100"><Trash2 size={11} /></button>}
+          <button
+            aria-label={`Interagir com ${c.name}`}
+            title="Cutucar, reagir, enviar mensagem ou encerrar DND"
+            onClick={() => setInteractTarget(c)}
+            className={`relative rounded-full p-1 transition ${pendingAck ? "text-warning hover:bg-warning/15" : "text-muted-foreground hover:bg-primary/15 hover:text-primary"}`}
+          >
+            <MessageSquare size={12} />
+            {pendingAck && <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-warning" />}
+          </button>
+        </div>
       </li>
     );
   };
@@ -113,6 +132,20 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
         {dndList.length > 0 && <ul className="mb-1.5 grid grid-cols-[repeat(auto-fill,minmax(175px,1fr))] gap-1.5 rounded-lg border border-destructive/50 bg-destructive/5 p-1">{dndList.map(card)}</ul>}
         <ul className="grid grid-cols-[repeat(auto-fill,minmax(175px,1fr))] gap-1.5">{rest.map(card)}</ul>
       </div>
+      {interactTarget && (
+        <InteractionModal
+          contact={interactTarget}
+          presence={p(interactTarget)}
+          {...(dndReasons[interactTarget.ext] ? { dndReason: dndReasons[interactTarget.ext] } : {})}
+          {...(presSince[interactTarget.ext] ? { since: presSince[interactTarget.ext] } : {})}
+          now={now}
+          senderExt={senderExt}
+          senderName={senderName}
+          {...(latestInteractions[interactTarget.ext] ? { lastSent: latestInteractions[interactTarget.ext] } : {})}
+          onCall={onCall}
+          onClose={() => setInteractTarget(null)}
+        />
+      )}
     </section>
   );
 }
@@ -178,7 +211,7 @@ export function MonitorView() {
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-background">
       <TitleBar title="Monitoramento de operadores" />
-      <OpsPanel fill contacts={contacts} pres={st?.pres || {}} presSince={st?.presSince || {}} dndReasons={st?.dndReasons || {}} aa={st?.aa || {}} activeCalls={st?.activeCalls || {}} cloudLive={!!st?.cloudLive} now={now} semaforo={st?.semaforo || DEFAULT_SEMAFORO} registered={!!st?.registered}
+      <OpsPanel fill contacts={contacts} pres={st?.pres || {}} presSince={st?.presSince || {}} dndReasons={st?.dndReasons || {}} aa={st?.aa || {}} activeCalls={st?.activeCalls || {}} cloudLive={!!st?.cloudLive} senderExt={st?.senderExt || ""} senderName={st?.senderName || "Supervisão"} now={now} semaforo={st?.semaforo || DEFAULT_SEMAFORO} registered={!!st?.registered}
         onCall={(ext) => nEmit("monitor-dial", ext)} onAdd={() => setAdding(true)} onRemove={(id) => nEmit("monitor-contacts", contacts.filter((c) => !c.auto && c.id !== id))} />
       {adding && <ContactModal onClose={() => setAdding(false)} onAdd={(c) => { nEmit("monitor-contacts", [...contacts.filter((x) => !x.auto), c]); setAdding(false); }} />}
     </div>

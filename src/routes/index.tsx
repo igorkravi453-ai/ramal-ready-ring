@@ -2,11 +2,13 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { Phone, PhoneOff, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, ShieldCheck, PanelRightClose, PanelRightOpen, LogOut, Power, Plus, Pause, Play, Siren, Bell, Pin, History as HistoryIcon, ArrowDownLeft, ArrowUpRight } from "lucide-react";
 import { z } from "zod";
-import { APP_VERSION, checkPin, pinChangeError, parsePresence, settlePresence, DEFAULT_PIN, DND_ON_CODE, DND_OFF_CODE, DND_REASONS, EMERGENCY_CODE, formatDuration, addHistory, connectHistory, finishHistory, historyNumber, freshCloud, mergeContactsWithCloud, HISTORY_LIMIT, type HistoryEntry, type Presence } from "@/lib/softphone";
+import { APP_VERSION, checkPin, pinChangeError, parsePresence, settlePresence, DEFAULT_PIN, DND_ON_CODE, DND_OFF_CODE, DND_REASONS, EMERGENCY_CODE, formatDuration, addHistory, connectHistory, finishHistory, historyNumber, freshCloud, mergeContactsWithCloud, classifyDialKey, isEditableElement, HISTORY_LIMIT, type HistoryEntry, type Presence } from "@/lib/softphone";
 import { publishOperatorPresence, useCloudPresenceMonitor, useCloudPresencePublisher } from "@/lib/cloud-presence";
-import { keyTone, incomingAlert } from "@/lib/sounds";
+import { acknowledgeInteraction, useOperatorInteractions, type OperatorInteraction } from "@/lib/interactions";
+import { keyTone, incomingAlert, nudgeAlert, messageAlert, reactionAlert } from "@/lib/sounds";
 import { isNative, nInvoke, nListen, nEmit, setOnTop, openMonitor, closeMonitor } from "@/lib/native-sip";
 import { Modal, TitleBar, OpsPanel, ContactModal, MonitorView, presenceCounts, DEFAULT_SEMAFORO, type Contact, type Semaforo, type MonitorState } from "@/components/softphone-ui";
+import { OperatorAlertBanner } from "@/components/interaction-ui";
 
 type Search = { view?: "monitor" };
 export const Route = createFileRoute("/")({
@@ -91,6 +93,8 @@ function Softphone() {
   const [dndBusy, setDndBusy] = useState(false);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [showHistory, setShowHistory] = useState(false);
+  const [alerts, setAlerts] = useState<OperatorInteraction[]>([]);
+  const [reaction, setReaction] = useState<OperatorInteraction | null>(null);
 
   const subsRef = useRef<Record<string, any>>({});
   const uaRef = useRef<any>(null);
@@ -105,8 +109,15 @@ function Softphone() {
   const audioRef = useRef<HTMLAudioElement>(null);
   const autoRef = useRef(autoAnswer);
   const dndRef = useRef(dnd);
+  const regRef = useRef<RegState>(reg);
+  const numberRef = useRef(number);
+  const volumeRef = useRef(volume);
+  const reactionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   autoRef.current = autoAnswer;
   dndRef.current = dnd;
+  regRef.current = reg;
+  numberRef.current = number;
+  volumeRef.current = volume;
   cfgRef.current = cfg;
   selectedIdRef.current = selectedId;
 
@@ -254,6 +265,40 @@ function Softphone() {
   );
   const cloudMonitor = useCloudPresenceMonitor(supervisor);
 
+  function handleIncomingInteraction(item: OperatorInteraction) {
+    if (item.kind === "reaction") {
+      reactionAlert(alertRef.current);
+      setReaction(item);
+      if (reactionTimerRef.current) clearTimeout(reactionTimerRef.current);
+      reactionTimerRef.current = setTimeout(() => setReaction(null), 8_000);
+      void acknowledgeInteraction(item.id);
+      return;
+    }
+    if (item.kind === "clear_dnd") {
+      messageAlert(alertRef.current);
+      void acknowledgeInteraction(item.id);
+      if (dndRef.current) {
+        if (regRef.current === "registered" && callsRef.current.length === 0) void setDndState(false);
+        else applyDnd(false);
+      }
+      setAlerts((cur) => [item, ...cur.filter((a) => a.id !== item.id)].slice(0, 5));
+      return;
+    }
+    if (item.kind === "nudge") {
+      nudgeAlert(alertRef.current);
+      try { window.focus(); } catch {}
+    } else {
+      messageAlert(alertRef.current);
+    }
+    setAlerts((cur) => [item, ...cur.filter((a) => a.id !== item.id)].slice(0, 5));
+  }
+  function handleAckAlert(item: OperatorInteraction) {
+    setAlerts((cur) => cur.filter((a) => a.id !== item.id));
+    if (item.acknowledgedAt === null && item.kind !== "clear_dnd") void acknowledgeInteraction(item.id);
+  }
+  useOperatorInteractions(ownExt, handleIncomingInteraction);
+  useEffect(() => () => { if (reactionTimerRef.current) clearTimeout(reactionTimerRef.current); }, []);
+
   useEffect(() => {
     if (!ownExt) return;
     const onLeave = () => {
@@ -289,8 +334,9 @@ function Softphone() {
     }
   }
   // Janela de monitoramento (desktop): recebe o estado por evento e devolve discagens/contatos.
-  const monRef = useRef<MonitorState>({ contacts: mergedContacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, aa: mergedAa, activeCalls: mergedActiveCalls, cloudLive: false, registered: false, semaforo, onTop });
-  monRef.current = { contacts: mergedContacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, aa: mergedAa, activeCalls: mergedActiveCalls, cloudLive: cloudMonitor.live, registered: reg === "registered", semaforo, onTop };
+  const senderName = savedCfg.user || savedCfg.login || "Supervisão";
+  const monRef = useRef<MonitorState>({ contacts: mergedContacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, aa: mergedAa, activeCalls: mergedActiveCalls, cloudLive: false, senderExt: ownExt, senderName, registered: false, semaforo, onTop });
+  monRef.current = { contacts: mergedContacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, aa: mergedAa, activeCalls: mergedActiveCalls, cloudLive: cloudMonitor.live, senderExt: ownExt, senderName, registered: reg === "registered", semaforo, onTop };
   const dialRef = useRef<(ext: string) => void>(() => {});
   dialRef.current = (ext) => { if (reg === "registered" && calls.length < 4) call(ext); };
   useEffect(() => { if (native && supervisor) nEmit("monitor-state", monRef.current); }, [native, supervisor, contacts, pres, presSince, reg, semaforo, onTop, cloudMonitor.items, cloudMonitor.live, dnd, dndReason, autoAnswer]);
@@ -382,7 +428,7 @@ function Softphone() {
     }
     if (!uaRef.current) return;
     const id = crypto.randomUUID();
-    const active = callsRef.current.find((c) => c.id === selectedId && c.state === "active");
+    const active = callsRef.current.find((c) => c.state === "active");
     if (active) sessionsRef.current[active.id]?.hold();
     upsertCall(id, target, "calling"); setSelectedId(id);
     const ms = await micStream().catch(() => undefined);
@@ -421,9 +467,40 @@ function Softphone() {
   }
   function press(k: string) {
     keyTone(k, volume);
-    if (callState === "active" && !dialing) { if (native) nInvoke("sip_dtmf", { digit: k }); else if (selectedId) sessionsRef.current[selectedId]?.sendDTMF(k); }
-    else setNumber((n) => (n + k).slice(0, 32));
+    setNumber((n) => (n + k).slice(0, 32));
   }
+
+  const modalOpen = showCfg || showHistory || newC || pinFor !== null || askReason || emergency;
+  const callFnRef = useRef(call);
+  callFnRef.current = call;
+  useEffect(() => {
+    if (modalOpen || offDuty !== null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isEditableElement(e.target)) return;
+      const cmd = classifyDialKey(e.key, { ctrl: e.ctrlKey, meta: e.metaKey, alt: e.altKey });
+      if (!cmd) return;
+      if (cmd.action === "digit") {
+        e.preventDefault();
+        if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur();
+        keyTone(cmd.value, volumeRef.current);
+        setNumber((n) => (n + cmd.value).slice(0, 32));
+      } else if (cmd.action === "backspace") {
+        if (!numberRef.current) return;
+        e.preventDefault();
+        setNumber((n) => n.slice(0, -1));
+      } else if (cmd.action === "clear") {
+        if (!numberRef.current) return;
+        e.preventDefault();
+        setNumber("");
+      } else if (cmd.action === "call") {
+        if (!numberRef.current.trim()) return;
+        e.preventDefault();
+        void callFnRef.current(numberRef.current);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [modalOpen, offDuty]);
   function applyDnd(next: boolean, reason = "") {
     setDnd(next); localStorage.setItem("dnd", next ? "1" : "0");
     setDndReason(reason); if (reason) localStorage.setItem("dndReason", reason); else localStorage.removeItem("dndReason");
@@ -542,6 +619,8 @@ function Softphone() {
               <button aria-label="Configurações" title="Configurações (PIN)" onClick={openCfg} className={iconBtn}><Settings size={16} /></button>
             </header>
 
+            <OperatorAlertBanner alerts={alerts} reaction={reaction} onAck={handleAckAlert} onDismissReaction={() => setReaction(null)} />
+
             {dnd && (
               <div role="alert" className="mt-2 flex shrink-0 items-center justify-between gap-2 rounded-lg border border-destructive/60 bg-destructive/15 px-2 py-1 text-destructive">
                 <span className="min-w-0 truncate text-[11px] font-semibold">DND{dndReason && ` · ${dndReason}`} · <span className="font-display tabular-nums">{dndSince ? formatDuration(now - dndSince) : "--:--"}</span></span>
@@ -569,23 +648,25 @@ function Softphone() {
             )}
 
             <div className="mt-1 flex shrink-0 flex-col items-center justify-center">
-              {selected && !dialing ? (
-                <div className="flex w-full items-center gap-2 py-1">
-                  <div className="min-w-0 flex-1 text-center"><p className="truncate font-display text-lg leading-tight text-foreground">{selected.peer}</p><p className={`text-[10px] ${callState === "held" ? "text-warning" : "text-primary"}`}>{CALL_LABEL[callState as CallStatus]}</p></div>
+              {selected && (
+                <div className="mb-1 flex w-full items-center gap-1.5 rounded-lg border border-border/70 bg-secondary/50 px-2 py-1">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-display text-xs leading-tight text-foreground">{selected.peer}</p>
+                    <p className={`text-[9px] leading-tight ${callState === "held" ? "text-warning" : "text-primary"}`}>{CALL_LABEL[callState as CallStatus]}</p>
+                  </div>
                   {(callState === "active" || callState === "held") && (callState === "active"
                     ? <button onClick={() => holdCall()} aria-label="Espera" className="flex shrink-0 items-center gap-1 rounded-full bg-warning/15 px-2 py-1 text-[10px] font-medium text-warning hover:bg-warning/25"><Pause size={11} />Espera</button>
                     : <button onClick={() => resumeCall(selected.id)} aria-label="Retomar" className="flex shrink-0 items-center gap-1 rounded-full bg-success/15 px-2 py-1 text-[10px] font-medium text-success hover:bg-success/25"><Play size={11} />Retomar</button>)}
                 </div>
-              ) : (
-                <input value={number} maxLength={32} onChange={(e) => setNumber(e.target.value.replace(/[^0-9*#+]/g, ""))} onKeyDown={(e) => e.key === "Enter" && call()}
-                  placeholder={dialing ? "Número do apto / ramal" : "Digite o número"} aria-label={dialing ? "Número da nova linha" : "Número"}
-                  className="h-9 w-full bg-transparent text-center font-display text-xl tracking-wider text-foreground outline-none placeholder:text-xs placeholder:text-muted-foreground" />
               )}
+              <input value={number} maxLength={32} onChange={(e) => setNumber(e.target.value.replace(/[^0-9*#+]/g, ""))} onKeyDown={(e) => { if (e.key === "Enter" && number.trim()) { e.preventDefault(); void call(); } }}
+                placeholder={selected || dialing ? "Discar apto / ramal · Enter liga" : "Digite o número"} aria-label={selected || dialing ? "Número da nova linha" : "Número"}
+                className="h-8 w-full bg-transparent text-center font-display text-lg tracking-wider text-foreground outline-none placeholder:text-[11px] placeholder:text-muted-foreground" />
             </div>
 
             <div className="mt-1 grid min-h-0 flex-1 grid-cols-3 grid-rows-4 gap-1.5 px-3">
               {KEYS.map(([k, sub]) => (
-                <button key={k} onClick={() => press(k)} className="mx-auto flex aspect-square h-full max-h-12 min-h-0 flex-col items-center justify-center rounded-full bg-secondary/70 text-foreground ring-1 ring-border/40 transition active:scale-90 active:bg-primary/20 hover:bg-accent">
+                <button key={k} onMouseDown={(e) => e.preventDefault()} onClick={() => press(k)} className="mx-auto flex aspect-square h-full max-h-12 min-h-0 flex-col items-center justify-center rounded-full bg-secondary/70 text-foreground ring-1 ring-border/40 transition active:scale-90 active:bg-primary/20 hover:bg-accent">
                   <span className="font-display text-base leading-none">{k}</span>{sub && <span className="mt-0.5 text-[7px] leading-none tracking-widest text-muted-foreground">{sub}</span>}
                 </button>
               ))}
@@ -622,7 +703,7 @@ function Softphone() {
             )}
           </div>
           {showPanel && (
-            <OpsPanel contacts={mergedContacts} pres={mergedPres} presSince={mergedSince} dndReasons={mergedReasons} aa={mergedAa} activeCalls={mergedActiveCalls} cloudLive={cloudMonitor.live} now={now} semaforo={semaforo} registered={reg === "registered"}
+            <OpsPanel contacts={mergedContacts} pres={mergedPres} presSince={mergedSince} dndReasons={mergedReasons} aa={mergedAa} activeCalls={mergedActiveCalls} cloudLive={cloudMonitor.live} senderExt={ownExt} senderName={senderName} now={now} semaforo={semaforo} registered={reg === "registered"}
               onCall={(ext) => dialRef.current(ext)} onAdd={() => setNewC(true)} onRemove={(id) => saveContacts(contacts.filter((c) => c.id !== id))} />
           )}
         </div>
