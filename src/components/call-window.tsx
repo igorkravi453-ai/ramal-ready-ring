@@ -1,0 +1,256 @@
+import { useEffect, useRef, useState } from "react";
+import { Clock, Mic, MicOff, Pause, Phone, PhoneOff, Play, Plus, X } from "lucide-react";
+import { formatDuration, formatRelativeAge } from "@/lib/softphone";
+import type { LastContact } from "@/lib/cloud-extras";
+import { isNative, nEmit, nListen, setOnTop } from "@/lib/native-sip";
+import { TitleBar } from "@/components/softphone-ui";
+
+export type CallStatus = "ringing" | "calling" | "active" | "held";
+export type UiCall = { id: string; peer: string; state: CallStatus; startedAt?: number };
+export const CALL_LABEL: Record<CallStatus, string> = {
+  ringing: "Chamada recebida",
+  calling: "Chamando…",
+  active: "Em chamada",
+  held: "Em espera",
+};
+
+export type CallWindowState = {
+  calls: UiCall[];
+  selectedId: string | null;
+  muted: boolean;
+  registered: boolean;
+  ownExt: string;
+  lastContact: LastContact | null;
+  onTop: boolean;
+};
+
+export type CallWindowAction =
+  | { type: "answer"; id?: string }
+  | { type: "hangup"; id?: string }
+  | { type: "hold"; id?: string }
+  | { type: "resume"; id: string }
+  | { type: "mute" }
+  | { type: "dial"; target: string };
+
+/** Faixa discreta informando quem falou por último com o número/apartamento atual. */
+export function LastContactStrip({
+  info,
+  ownExt,
+  now,
+  canCall,
+  onCallColleague,
+}: {
+  info: LastContact | null;
+  ownExt: string;
+  now: number;
+  canCall: boolean;
+  onCallColleague: (ext: string) => void;
+}) {
+  if (!info) return null;
+  const isOther = !!info.operatorExt && info.operatorExt !== ownExt;
+  const label = info.operatorName && info.operatorName !== info.operatorExt
+    ? `${info.operatorName} (${info.operatorExt})`
+    : info.operatorExt;
+  const dur = info.durationSec > 0 ? ` · ${formatDuration(info.durationSec * 1000)}` : "";
+  return (
+    <div className="mt-1 flex w-full shrink-0 items-center justify-between gap-1.5 rounded-lg border border-primary/25 bg-primary/10 px-2 py-1 text-[10px] text-foreground">
+      <span className="flex min-w-0 items-center gap-1 truncate">
+        <Clock size={10} className="shrink-0 text-primary" />
+        <span className="truncate">
+          Último: <b>{label}</b> {formatRelativeAge(now - info.endedAtMs)}{dur}
+        </span>
+      </span>
+      {isOther && canCall && (
+        <button
+          onClick={() => onCallColleague(info.operatorExt)}
+          title={`Pausar linha atual e ligar para ${label}`}
+          className="flex shrink-0 items-center gap-0.5 rounded bg-primary/20 px-1.5 py-0.5 text-[9px] font-semibold text-primary hover:bg-primary/30"
+        >
+          <Phone size={9} /> Chamar
+        </button>
+      )}
+    </div>
+  );
+}
+
+function FloatingCallBody({
+  state,
+  now,
+  onAction,
+}: {
+  state: CallWindowState;
+  now: number;
+  onAction: (a: CallWindowAction) => void;
+}) {
+  const [newDial, setNewDial] = useState(false);
+  const [target, setTarget] = useState("");
+  const selected = state.calls.find((c) => c.id === state.selectedId) || state.calls[0] || null;
+  const callState = selected?.state || null;
+
+  function dialNow() {
+    const clean = target.trim();
+    if (!clean) return;
+    onAction({ type: "dial", target: clean });
+    setTarget("");
+    setNewDial(false);
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-2 p-2.5">
+      <div className="flex gap-1 rounded-xl bg-background/60 p-1" aria-label="Linhas ativas">
+        {state.calls.map((c, n) => (
+          <button
+            key={c.id}
+            onClick={() => { setNewDial(false); onAction({ type: "resume", id: c.id }); }}
+            className={`flex min-w-0 flex-1 flex-col rounded-lg px-2 py-1 text-left transition ${c.id === selected?.id && !newDial ? "bg-card text-foreground shadow ring-1 ring-primary/40" : "text-muted-foreground hover:bg-card/60"}`}
+          >
+            <span className="flex items-center gap-1 text-[8px] uppercase tracking-wider">
+              {c.state === "held" ? <Pause size={8} className="text-warning" /> : <span className={`h-1.5 w-1.5 rounded-full ${c.state === "active" ? "bg-success" : "bg-warning animate-pulse"}`} />}
+              Linha {n + 1}
+            </span>
+            <span className="truncate font-display text-[11px]">{c.peer}</span>
+          </button>
+        ))}
+        {state.calls.length < 4 && (
+          <button
+            onClick={() => setNewDial((v) => !v)}
+            aria-label="Nova linha"
+            title="Discar outra linha (a atual entra em espera)"
+            className={`flex shrink-0 items-center rounded-lg px-2 text-[10px] font-medium transition ${newDial ? "bg-primary text-primary-foreground" : "text-primary hover:bg-primary/10"}`}
+          >
+            <Plus size={12} />
+          </button>
+        )}
+      </div>
+
+      {newDial ? (
+        <div className="flex items-center gap-1.5">
+          <input
+            autoFocus
+            value={target}
+            maxLength={32}
+            onChange={(e) => setTarget(e.target.value.replace(/[^0-9*#+]/g, ""))}
+            onKeyDown={(e) => { if (e.key === "Enter") dialNow(); if (e.key === "Escape") setNewDial(false); }}
+            placeholder="Ramal ou apto · Enter liga"
+            className="min-w-0 flex-1 rounded-lg border border-input bg-secondary px-2.5 py-1.5 font-display text-sm text-foreground outline-none focus:border-primary"
+          />
+          <button onClick={dialNow} disabled={!target.trim() || !state.registered} className="rounded-lg bg-success px-3 py-1.5 text-xs font-medium text-success-foreground disabled:opacity-40">Ligar</button>
+        </div>
+      ) : selected ? (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-border bg-secondary/40 px-3 py-2">
+          <div className="min-w-0 flex-1">
+            <p className="truncate font-display text-base font-semibold text-foreground">{selected.peer}</p>
+            <p className={`text-[11px] tabular-nums ${callState === "held" ? "text-warning" : "text-primary"}`}>
+              {CALL_LABEL[selected.state]}{selected.startedAt ? ` · ${formatDuration(now - selected.startedAt)}` : ""}
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button aria-label="Mudo" onClick={() => onAction({ type: "mute" })} disabled={callState !== "active"} className="rounded-full bg-secondary p-2 text-muted-foreground hover:text-foreground disabled:opacity-30">
+              {state.muted ? <MicOff size={15} /> : <Mic size={15} />}
+            </button>
+            {callState === "active" && (
+              <button aria-label="Espera" onClick={() => onAction({ type: "hold", id: selected.id })} className="flex items-center gap-1 rounded-full bg-warning/15 px-2.5 py-1.5 text-[11px] font-medium text-warning hover:bg-warning/25">
+                <Pause size={12} /> Espera
+              </button>
+            )}
+            {callState === "held" && (
+              <button aria-label="Retomar" onClick={() => onAction({ type: "resume", id: selected.id })} className="flex items-center gap-1 rounded-full bg-success/15 px-2.5 py-1.5 text-[11px] font-medium text-success hover:bg-success/25">
+                <Play size={12} /> Retomar
+              </button>
+            )}
+            {callState === "ringing" ? (
+              <>
+                <button aria-label="Atender" onClick={() => onAction({ type: "answer", id: selected.id })} className="flex h-8 w-8 items-center justify-center rounded-full bg-success text-success-foreground"><Phone size={15} /></button>
+                <button aria-label="Recusar" onClick={() => onAction({ type: "hangup", id: selected.id })} className="flex h-8 w-8 items-center justify-center rounded-full bg-destructive text-destructive-foreground"><PhoneOff size={15} /></button>
+              </>
+            ) : (
+              <button aria-label="Desligar" onClick={() => onAction({ type: "hangup", id: selected.id })} className="flex h-8 w-8 items-center justify-center rounded-full bg-destructive text-destructive-foreground"><PhoneOff size={15} /></button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <p className="py-4 text-center text-xs text-muted-foreground">Nenhuma chamada ativa.</p>
+      )}
+
+      <LastContactStrip
+        info={state.lastContact}
+        ownExt={state.ownExt}
+        now={now}
+        canCall={state.registered && state.calls.length < 4}
+        onCallColleague={(ext) => onAction({ type: "dial", target: ext })}
+      />
+    </div>
+  );
+}
+
+/** Janela flutuante independente do Tauri (/?view=call). */
+export function CallWindowView() {
+  const [st, setSt] = useState<CallWindowState>({
+    calls: [], selectedId: null, muted: false, registered: false, ownExt: "", lastContact: null, onTop: true,
+  });
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
+  useEffect(() => {
+    if (!isNative()) return;
+    let off: (() => void) | undefined;
+    nListen<CallWindowState>("call-state", setSt).then((f) => { off = f; nEmit("call-ready"); });
+    return () => off?.();
+  }, []);
+  useEffect(() => { setOnTop(st.onTop); }, [st.onTop]);
+
+  const selected = st.calls.find((c) => c.id === st.selectedId) || st.calls[0];
+  return (
+    <div className="flex h-screen flex-col overflow-hidden bg-card">
+      <TitleBar title={selected ? `Chamada · ${selected.peer}` : "Controle de chamadas"} maximize={false} />
+      <FloatingCallBody state={st} now={now} onAction={(a) => { void nEmit("call-action", a); }} />
+    </div>
+  );
+}
+
+/** Versão web/preview arrastável da janela flutuante de chamadas. */
+export function WebFloatingCall({
+  state,
+  now,
+  onAction,
+  onDock,
+}: {
+  state: CallWindowState;
+  now: number;
+  onAction: (a: CallWindowAction) => void;
+  onDock: () => void;
+}) {
+  const [pos, setPos] = useState({ x: 24, y: 24 });
+  const dragRef = useRef<{ dx: number; dy: number } | null>(null);
+
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!dragRef.current) return;
+      setPos({ x: Math.max(8, e.clientX - dragRef.current.dx), y: Math.max(8, e.clientY - dragRef.current.dy) });
+    };
+    const onUp = () => { dragRef.current = null; };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => { window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
+  }, []);
+
+  return (
+    <div
+      style={{ left: pos.x, top: pos.y }}
+      className="fixed z-40 w-[330px] overflow-hidden rounded-2xl border border-primary/40 bg-card shadow-2xl"
+      role="dialog"
+      aria-label="Janela flutuante de chamadas"
+    >
+      <div
+        onMouseDown={(e) => { dragRef.current = { dx: e.clientX - pos.x, dy: e.clientY - pos.y }; }}
+        className="flex cursor-move select-none items-center justify-between border-b border-border bg-secondary/70 px-3 py-1.5"
+      >
+        <span className="text-[11px] font-semibold text-foreground">Controle de chamadas (arraste)</span>
+        <button onClick={onDock} title="Voltar para o modo chamada única" aria-label="Encaixar no telefone" className="rounded p-0.5 text-muted-foreground hover:text-foreground">
+          <X size={13} />
+        </button>
+      </div>
+      <FloatingCallBody state={state} now={now} onAction={onAction} />
+    </div>
+  );
+}

@@ -50,6 +50,32 @@ export function pinChangeError(saved: string, current: string, next: string, con
   return null;
 }
 
+/** Validação de formato para troca de PIN centralizado (a conferência do atual ocorre no servidor). */
+export function centralPinInputError(current: string, next: string, confirmation: string): string | null {
+  if (!current) return "Informe o PIN atual";
+  if (!/^\d{4,8}$/.test(next)) return "O novo PIN deve ter de 4 a 8 números";
+  if (next !== confirmation) return "Os novos PINs não coincidem";
+  return null;
+}
+
+/** Proteção anti-chute: 3 erros bloqueiam novas tentativas por 5 minutos. */
+export const PIN_MAX_ATTEMPTS = 3;
+export const PIN_LOCKOUT_MS = 5 * 60_000;
+export type PinGuardState = { attempts: number; lockedUntil: number };
+export function resetPinGuard(): PinGuardState { return { attempts: 0, lockedUntil: 0 }; }
+export function pinLockRemainingMs(guard: PinGuardState, now: number): number {
+  return guard.lockedUntil > now ? guard.lockedUntil - now : 0;
+}
+export function isPinLocked(guard: PinGuardState, now: number): boolean {
+  return pinLockRemainingMs(guard, now) > 0;
+}
+export function recordPinFailure(guard: PinGuardState, now: number): PinGuardState {
+  const baseAttempts = guard.lockedUntil > 0 && guard.lockedUntil <= now ? 0 : guard.attempts;
+  const attempts = baseAttempts + 1;
+  if (attempts >= PIN_MAX_ATTEMPTS) return { attempts, lockedUntil: now + PIN_LOCKOUT_MS };
+  return { attempts, lockedUntil: 0 };
+}
+
 export type Light = "green" | "yellow" | "red";
 /** Semáforo de atendimento: até `green` operadores em ligação = verde, até `yellow` = amarelo, acima = vermelho. */
 export function trafficLight(busy: number, green = 5, yellow = 10): Light {
@@ -90,8 +116,37 @@ export function historyNumber(peer: string): string {
   return (match?.[1] || peer).replace(/[^0-9*#+]/g, "").slice(0, 32);
 }
 
+/** Filtra o histórico de chamadas por número, ramal ou nome (busca da lupa). */
+export function filterHistory(list: HistoryEntry[], query: string): HistoryEntry[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return list;
+  const digits = q.replace(/[^0-9*#+]/g, "");
+  return list.filter((h) => {
+    if (h.peer.toLowerCase().includes(q)) return true;
+    return digits.length > 0 && historyNumber(h.peer).includes(digits);
+  });
+}
+
+/** Códigos de serviço (*78, *79, *2) não entram no último atendimento por destino. */
+export function isTrackablePeer(peer: string): boolean {
+  const num = historyNumber(peer);
+  return num.length >= 2 && num !== DND_ON_CODE && num !== DND_OFF_CODE && num !== EMERGENCY_CODE && !num.startsWith("*");
+}
+
+/** Formata tempo decorrido de forma curta para o aviso de último atendimento. */
+export function formatRelativeAge(ageMs: number): string {
+  const sec = Math.max(0, Math.floor(ageMs / 1000));
+  if (sec < 60) return "agora";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `há ${min} min`;
+  const hours = Math.floor(min / 60);
+  const remMin = min % 60;
+  if (hours < 24) return remMin > 0 ? `há ${hours}h ${remMin}m` : `há ${hours}h`;
+  return `há ${Math.floor(hours / 24)}d`;
+}
+
 /** Auditoria ao vivo via Lovable Cloud (HTTPS / Realtime). */
-export const APP_VERSION = "0.4.1";
+export const APP_VERSION = "0.5.0";
 export const CLOUD_HEARTBEAT_MS = 20_000;
 export const CLOUD_TTL_MS = 50_000;
 const PRESENCE_STATES: readonly Presence[] = ["unknown", "offline", "idle", "ringing", "busy", "dnd"];
@@ -109,6 +164,15 @@ export type CloudPresence = {
 
 export function freshCloud(item: CloudPresence | undefined, now: number): boolean {
   return !!item && now - item.receivedAt >= 0 && now - item.receivedAt < CLOUD_TTL_MS;
+}
+
+/**
+ * A nuvem tem prioridade absoluta para estações que reportam plantão:
+ * se encerrou o plantão ou parou de enviar heartbeat, fica offline sem voltar para "idle" do BLF.
+ */
+export function resolveStationPresence(cloudItem: CloudPresence | undefined, blf: Presence | undefined, now: number): Presence {
+  if (cloudItem) return freshCloud(cloudItem, now) ? cloudItem.state : "offline";
+  return blf || "unknown";
 }
 
 /** Converte linhas do RPC list_operator_presence; usa idades calculadas no servidor para evitar diferença de relógio entre PCs. */
@@ -164,16 +228,55 @@ export function cloudFromRealtime(row: unknown, now: number): CloudPresence | nu
 export type AuditContact = { id: string; name: string; ext: string; blf: boolean; auto?: boolean };
 
 /** Une os contatos salvos pelo supervisor com todas as estações ativas na nuvem (zero cadastro manual). */
-export function mergeContactsWithCloud(contacts: AuditContact[], cloud: Record<string, CloudPresence>, now: number): AuditContact[] {
+export function mergeContactsWithCloud(contacts: AuditContact[], cloud: Record<string, CloudPresence>, _now?: number): AuditContact[] {
   const seen = new Set(contacts.map((c) => c.ext));
   const extras: AuditContact[] = [];
   for (const item of Object.values(cloud)) {
-    if (seen.has(item.ext) || !freshCloud(item, now)) continue;
+    if (seen.has(item.ext)) continue;
     seen.add(item.ext);
     extras.push({ id: `cloud-${item.ext}`, name: item.name || item.ext, ext: item.ext, blf: true, auto: true });
   }
   extras.sort((a, b) => a.ext.localeCompare(b.ext, undefined, { numeric: true }));
   return [...contacts, ...extras];
+}
+
+/** Mantém as estações em posição fixa conforme a ordem definida pelo supervisor (novas entram ao final por ramal). */
+export function orderContacts(contacts: AuditContact[], customOrder: string[]): AuditContact[] {
+  const index = new Map(customOrder.map((ext, i) => [ext, i]));
+  return [...contacts].sort((a, b) => {
+    const ia = index.get(a.ext);
+    const ib = index.get(b.ext);
+    if (ia !== undefined && ib !== undefined) return ia - ib;
+    if (ia !== undefined) return -1;
+    if (ib !== undefined) return 1;
+    return a.ext.localeCompare(b.ext, undefined, { numeric: true });
+  });
+}
+
+/** Move uma estação 1 posição para trás ou para frente na ordem fixa. */
+export function moveStation(order: string[], visibleExts: string[], ext: string, delta: -1 | 1): string[] {
+  const base = [...new Set([...order.filter((e) => visibleExts.includes(e)), ...visibleExts])];
+  const i = base.indexOf(ext);
+  const target = i + delta;
+  if (i < 0 || target < 0 || target >= base.length) return base;
+  const next = [...base];
+  const moved = next[i]!;
+  next[i] = next[target]!;
+  next[target] = moved;
+  return next;
+}
+
+/** Reordena arrastando uma estação para a posição de outra. */
+export function reorderStation(order: string[], visibleExts: string[], fromExt: string, toExt: string): string[] {
+  if (fromExt === toExt) return order;
+  const base = [...new Set([...order.filter((e) => visibleExts.includes(e)), ...visibleExts])];
+  const from = base.indexOf(fromExt);
+  const to = base.indexOf(toExt);
+  if (from < 0 || to < 0) return base;
+  const next = [...base];
+  const [moved] = next.splice(from, 1);
+  if (moved !== undefined) next.splice(to, 0, moved);
+  return next;
 }
 
 export type DialKeyCommand =

@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
-import { Plus, Trash2, X, Minus, Square, MessageSquare } from "lucide-react";
-import { formatDuration, freshCloud, mergeContactsWithCloud, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
+import { Plus, Trash2, X, Minus, Square, MessageSquare, ArrowUpDown, ChevronLeft, ChevronRight, Pencil, KeyRound, AlertTriangle, Check } from "lucide-react";
+import { formatDuration, freshCloud, mergeContactsWithCloud, moveStation, orderContacts, reorderStation, resolveStationPresence, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
 import { useCloudPresenceMonitor } from "@/lib/cloud-presence";
+import { useSupervisorAlerts } from "@/lib/cloud-extras";
 import { useSupervisorInteractions } from "@/lib/interactions";
 import { InteractionModal } from "@/components/interaction-ui";
+import { CentralPinModal } from "@/components/pin-modal";
 import { isNative, nEmit, nListen, setOnTop, winAction } from "@/lib/native-sip";
 
 export type Contact = AuditContact;
@@ -16,6 +18,8 @@ export type MonitorState = {
   dndReasons: Record<string, string>;
   aa?: Record<string, boolean>;
   activeCalls?: Record<string, number>;
+  stationOrder?: string[];
+  stationAliases?: Record<string, string>;
   cloudLive?: boolean;
   senderExt?: string;
   senderName?: string;
@@ -50,27 +54,42 @@ export function presenceCounts(contacts: Contact[], pres: Record<string, Presenc
 
 function initials(n: string) { return n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?"; }
 
-export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, activeCalls = {}, cloudLive = false, senderExt = "", senderName = "Supervisão", now, semaforo, onCall, onAdd, onRemove, registered, fill }: {
-  contacts: Contact[]; pres: Record<string, Presence>; presSince: Record<string, number>; dndReasons?: Record<string, string>; aa?: Record<string, boolean>; activeCalls?: Record<string, number>; cloudLive?: boolean; senderExt?: string; senderName?: string; now: number; semaforo: Semaforo;
-  onCall: (ext: string) => void; onAdd: () => void; onRemove: (id: string) => void; registered: boolean; fill?: boolean;
+export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, activeCalls = {}, stationOrder = [], stationAliases = {}, cloudLive = false, senderExt = "", senderName = "Supervisão", now, semaforo, onCall, onAdd, onRemove, onOrderChange, onRename, registered, fill }: {
+  contacts: Contact[]; pres: Record<string, Presence>; presSince: Record<string, number>; dndReasons?: Record<string, string>; aa?: Record<string, boolean>; activeCalls?: Record<string, number>; stationOrder?: string[]; stationAliases?: Record<string, string>; cloudLive?: boolean; senderExt?: string; senderName?: string; now: number; semaforo: Semaforo;
+  onCall: (ext: string) => void; onAdd: () => void; onRemove: (id: string) => void; onOrderChange?: (order: string[]) => void; onRename?: (ext: string, alias: string) => void; registered: boolean; fill?: boolean;
 }) {
   const [filter, setFilter] = useState<"all" | "alert">("all");
   const [interactTarget, setInteractTarget] = useState<Contact | null>(null);
+  const [organizing, setOrganizing] = useState(false);
+  const [dragExt, setDragExt] = useState<string | null>(null);
+  const [editingExt, setEditingExt] = useState<string | null>(null);
+  const [editValue, setEditValue] = useState("");
+  const [showPinModal, setShowPinModal] = useState(false);
   const latestInteractions = useSupervisorInteractions(true);
+  const supAlerts = useSupervisorAlerts(true);
   const counts = presenceCounts(contacts, pres);
-  const order: Presence[] = ["dnd", "ringing", "busy", "idle", "unknown", "offline"];
   const p = (c: Contact): Presence => c.blf ? pres[c.ext] || "unknown" : "unknown";
-  const list = contacts
-    .filter((c) => filter === "all" || ["dnd", "busy", "ringing"].includes(p(c)) || aa[c.ext] === false)
-    .sort((a, b) => order.indexOf(p(a)) - order.indexOf(p(b)));
-  const dndList = list.filter((c) => p(c) === "dnd");
-  const rest = list.filter((c) => p(c) !== "dnd");
+  const ordered = orderContacts(contacts, stationOrder);
+  const visibleExts = ordered.map((c) => c.ext);
+  const list = ordered.filter((c) => filter === "all" || ["dnd", "busy", "ringing"].includes(p(c)) || aa[c.ext] === false);
   const inCall = counts.busy + counts.ringing;
   const light = trafficLight(counts.busy, semaforo.green, semaforo.yellow);
   const lightCls = { green: "bg-success", yellow: "bg-warning", red: "bg-destructive animate-pulse" }[light];
   const ticker: [Presence, number, string][] = [["idle", counts.idle, "Livre"], ["busy", inCall, "Ocupado"], ["dnd", counts.dnd, "DND"], ["offline", counts.offline, "Offline"]];
+
+  function startEdit(c: Contact, currentLabel: string) {
+    if (organizing || !onRename) return;
+    setEditingExt(c.ext);
+    setEditValue(currentLabel === c.ext ? "" : currentLabel);
+  }
+  function commitEdit(ext: string) {
+    onRename?.(ext, editValue.trim());
+    setEditingExt(null);
+  }
+
   const card = (c: Contact) => {
     const st = p(c);
+    const displayName = (stationAliases[c.ext] || c.name || c.ext).trim();
     const tone = st === "idle" ? "text-success" : st === "dnd" ? "text-destructive" : st === "busy" ? "text-primary" : st === "ringing" ? "text-warning" : "text-muted-foreground";
     const since = presSince[c.ext];
     const callCount = activeCalls[c.ext] || 0;
@@ -81,42 +100,131 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
         : c.blf ? PRES[st].label : "Sem presença";
     const lastSent = latestInteractions[c.ext];
     const pendingAck = !!lastSent && !lastSent.acknowledgedAt;
+    const idx = visibleExts.indexOf(c.ext);
+    const isEditing = editingExt === c.ext;
+    const cardTone = st === "dnd"
+      ? (since && now - since > 15 * 60_000 ? "border-destructive bg-destructive/15 animate-pulse" : "border-destructive/80 bg-destructive/10")
+      : st === "busy"
+        ? "border-primary/60 bg-primary/10"
+        : st === "ringing"
+          ? "border-warning/80 bg-warning/10"
+          : aa[c.ext] === false && st !== "offline"
+            ? "border-warning/60 bg-secondary/40"
+            : st === "offline"
+              ? "border-border/60 bg-secondary/20 opacity-65"
+              : "border-border bg-secondary/40";
     return (
-      <li key={c.id} className={`group relative rounded-lg border bg-secondary/40 px-2 py-1.5 transition hover:bg-secondary ${st === "dnd" ? (since && now - since > 15 * 60_000 ? "border-destructive animate-pulse" : "border-destructive/70") : aa[c.ext] === false ? "border-warning/60" : "border-border"}`}>
-        <button onClick={() => onCall(c.ext)} title={`Ligar para ${c.ext}`} className="flex w-full items-center gap-2 pr-7 text-left">
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent font-display text-[9px] text-foreground">{initials(c.name)}</span>
-          <span className="min-w-0 flex-1"><span className="flex items-center gap-1 text-[11px] font-medium text-foreground"><span className="min-w-0 truncate">{c.name} <span className="text-muted-foreground">({c.ext})</span></span>{c.ext in aa && <span title={aa[c.ext] ? "Atendimento automático ligado" : "Atendimento automático desligado"} className={`shrink-0 rounded px-1 text-[8px] font-semibold ${aa[c.ext] ? "bg-success/15 text-success" : "bg-warning/20 text-warning"}`}>{aa[c.ext] ? "AA" : "AA OFF"}</span>}</span><span className={`flex items-center gap-1 text-[10px] ${tone}`}><span className={`h-1.5 w-1.5 shrink-0 rounded-full ${PRES[st].dot}`} /><span className="truncate tabular-nums">{statusLine}</span></span></span>
-        </button>
-        <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
-          {!c.auto && <button aria-label={`Remover ${c.name}`} onClick={() => onRemove(c.id)} className="rounded-full p-1 text-muted-foreground opacity-0 hover:text-destructive group-hover:opacity-100"><Trash2 size={11} /></button>}
+      <li
+        key={c.id}
+        draggable={organizing}
+        onDragStart={() => setDragExt(c.ext)}
+        onDragOver={(e) => { if (organizing) e.preventDefault(); }}
+        onDrop={() => { if (organizing && dragExt && dragExt !== c.ext) onOrderChange?.(reorderStation(stationOrder, visibleExts, dragExt, c.ext)); setDragExt(null); }}
+        onDragEnd={() => setDragExt(null)}
+        className={`group relative rounded-lg border px-2 py-1.5 transition hover:bg-secondary ${cardTone} ${organizing ? "cursor-grab ring-1 ring-primary/30" : ""}`}
+      >
+        {isEditing ? (
+          <div className="flex items-center gap-1 pr-1">
+            <input
+              autoFocus
+              maxLength={40}
+              value={editValue}
+              placeholder={c.name || c.ext}
+              aria-label={`Renomear estação ${c.ext}`}
+              onChange={(e) => setEditValue(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") commitEdit(c.ext); if (e.key === "Escape") setEditingExt(null); }}
+              onBlur={() => commitEdit(c.ext)}
+              className="min-w-0 flex-1 rounded border border-primary bg-background px-1.5 py-0.5 text-[11px] text-foreground outline-none"
+            />
+            <button onMouseDown={(e) => { e.preventDefault(); commitEdit(c.ext); }} aria-label="Salvar nome" className="rounded bg-primary px-1.5 py-0.5 text-[10px] text-primary-foreground"><Check size={11} /></button>
+          </div>
+        ) : (
           <button
-            aria-label={`Interagir com ${c.name}`}
-            title="Cutucar, reagir, enviar mensagem ou encerrar DND"
-            onClick={() => setInteractTarget(c)}
-            className={`relative rounded-full p-1 transition ${pendingAck ? "text-warning hover:bg-warning/15" : "text-muted-foreground hover:bg-primary/15 hover:text-primary"}`}
+            onClick={() => !organizing && onCall(c.ext)}
+            onDoubleClick={(e) => { e.stopPropagation(); startEdit(c, displayName); }}
+            title={organizing ? "Arraste ou use as setas para posicionar" : `Ligar para ${c.ext} (clique duplo para renomear)`}
+            className="flex w-full items-center gap-2 pr-10 text-left"
           >
-            <MessageSquare size={12} />
-            {pendingAck && <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-warning" />}
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent font-display text-[9px] text-foreground">{initials(displayName)}</span>
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-1 text-[11px] font-medium text-foreground">
+                <span className="min-w-0 truncate">{displayName} <span className="text-muted-foreground">({c.ext})</span></span>
+                {c.ext in aa && st !== "offline" && (
+                  <span title={aa[c.ext] ? "Atendimento automático ligado" : "Atendimento automático desligado"} className={`shrink-0 rounded px-1 text-[8px] font-semibold ${aa[c.ext] ? "bg-success/15 text-success" : "bg-warning/20 text-warning"}`}>{aa[c.ext] ? "AA" : "AA OFF"}</span>
+                )}
+              </span>
+              <span className={`flex items-center gap-1 text-[10px] ${tone}`}><span className={`h-1.5 w-1.5 shrink-0 rounded-full ${PRES[st].dot}`} /><span className="truncate tabular-nums">{statusLine}</span></span>
+            </span>
           </button>
-        </div>
+        )}
+        {!isEditing && (
+          <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
+            {organizing ? (
+              <>
+                <button aria-label={`Mover ${displayName} para trás`} disabled={idx <= 0} onClick={() => onOrderChange?.(moveStation(stationOrder, visibleExts, c.ext, -1))} className="rounded p-1 text-foreground hover:bg-primary/20 disabled:opacity-25"><ChevronLeft size={12} /></button>
+                <button aria-label={`Mover ${displayName} para frente`} disabled={idx < 0 || idx >= visibleExts.length - 1} onClick={() => onOrderChange?.(moveStation(stationOrder, visibleExts, c.ext, 1))} className="rounded p-1 text-foreground hover:bg-primary/20 disabled:opacity-25"><ChevronRight size={12} /></button>
+              </>
+            ) : (
+              <>
+                {onRename && <button aria-label={`Renomear ${displayName}`} title="Renomear estação" onClick={() => startEdit(c, displayName)} className="rounded-full p-1 text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-100"><Pencil size={10} /></button>}
+                {!c.auto && <button aria-label={`Remover ${displayName}`} onClick={() => onRemove(c.id)} className="rounded-full p-1 text-muted-foreground opacity-0 hover:text-destructive group-hover:opacity-100"><Trash2 size={11} /></button>}
+                <button
+                  aria-label={`Interagir com ${displayName}`}
+                  title="Cutucar, reagir, enviar mensagem ou encerrar DND"
+                  onClick={() => setInteractTarget({ ...c, name: displayName })}
+                  className={`relative rounded-full p-1 transition ${pendingAck ? "text-warning hover:bg-warning/15" : "text-muted-foreground hover:bg-primary/15 hover:text-primary"}`}
+                >
+                  <MessageSquare size={12} />
+                  {pendingAck && <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-warning" />}
+                </button>
+              </>
+            )}
+          </div>
+        )}
       </li>
     );
   };
   return (
     <section className={`flex min-h-0 w-full flex-1 flex-col bg-card p-3 ${fill ? "h-full" : "h-[600px] rounded-3xl border border-border shadow-[var(--shadow-phone)]"}`}>
-      <div className="flex items-center gap-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <h2 className="truncate font-display text-sm font-semibold text-foreground">Operadores</h2>
           <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-medium ${cloudLive ? "bg-success/15 text-success" : "bg-warning/15 text-warning"}`}>
             <span className={`h-1.5 w-1.5 rounded-full ${cloudLive ? "bg-success" : "bg-warning animate-pulse"}`} />
             {cloudLive ? "Ao vivo" : "Conectando"}
           </span>
         </div>
-        <div className="flex shrink-0 gap-1 text-[10px]">
+        <div className="flex shrink-0 items-center gap-1 text-[10px]">
           {(["all", "alert"] as const).map((f) => <button key={f} onClick={() => setFilter(f)} className={`rounded-md px-1.5 py-1 ${filter === f ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-secondary"}`}>{f === "all" ? "Todos" : "Alertas"}</button>)}
+          {onOrderChange && (
+            <button onClick={() => { setOrganizing((v) => !v); setEditingExt(null); }} aria-label={organizing ? "Concluir organização" : "Organizar posições"} title="Fixar e organizar a posição das estações" className={`flex items-center gap-0.5 rounded-md px-1.5 py-1 font-medium ${organizing ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary hover:text-foreground"}`}>
+              <ArrowUpDown size={11} />{organizing ? "Concluir" : "Organizar"}
+            </button>
+          )}
+          <button onClick={() => setShowPinModal(true)} aria-label="Alterar PIN da equipe" title="Alterar PIN central de todas as estações" className="flex items-center gap-0.5 rounded-md px-1.5 py-1 text-muted-foreground hover:bg-secondary hover:text-foreground"><KeyRound size={11} />PIN</button>
           <button onClick={onAdd} aria-label="Adicionar contato" className="flex items-center gap-0.5 rounded-md px-1.5 py-1 text-primary hover:bg-primary/10"><Plus size={12} />Contato</button>
         </div>
       </div>
+      {supAlerts.alerts.length > 0 && (
+        <div className="mt-2 space-y-1">
+          {supAlerts.alerts.slice(0, 2).map((a) => (
+            <div key={a.id} role="alert" className="flex items-center justify-between gap-2 rounded-lg border border-warning/70 bg-warning/15 px-2.5 py-1.5 text-[11px] text-warning">
+              <span className="flex min-w-0 items-center gap-1.5 truncate font-medium">
+                <AlertTriangle size={13} className="shrink-0" />
+                <span className="truncate">
+                  AA desativado · <b>{a.operatorName || a.ext}</b> ({a.ext}) · {new Date(a.createdAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}
+                </span>
+              </span>
+              <button onClick={() => supAlerts.dismiss(a.id)} className="shrink-0 rounded bg-background/80 px-1.5 py-0.5 text-[10px] font-semibold text-foreground hover:bg-background">OK</button>
+            </div>
+          ))}
+        </div>
+      )}
+      {organizing && (
+        <p className="mt-1.5 rounded-lg border border-primary/30 bg-primary/10 px-2.5 py-1 text-[10px] text-primary">
+          Arraste os cartões ou use as setas para definir a ordem fixa da sala. Clique em <b>Concluir</b> ao terminar.
+        </p>
+      )}
       {semaforo.on && (
         <div role="status" className="mt-2 flex items-center gap-2 rounded-lg border border-border bg-secondary/40 px-2.5 py-1.5" title={`Verde até ${semaforo.green} · amarelo até ${semaforo.yellow} · vermelho acima`}>
           <span className="flex gap-1 rounded-full bg-background px-1.5 py-1">{(["green", "yellow", "red"] as const).map((l) => <span key={l} className={`h-2.5 w-2.5 rounded-full ${l === light ? lightCls : "bg-muted"}`} />)}</span>
@@ -129,9 +237,9 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
       {!registered && !cloudLive && <p className="mt-2 text-[11px] text-muted-foreground">Aguardando conexão para atualizar os status.</p>}
       <div className="mt-2 min-h-0 flex-1 overflow-y-auto pr-0.5">
         {list.length === 0 && <p className="py-10 text-center text-xs text-muted-foreground">Nenhuma estação ativa no momento. Assim que um operador abrir o Softphone ele aparece aqui automaticamente.</p>}
-        {dndList.length > 0 && <ul className="mb-1.5 grid grid-cols-[repeat(auto-fill,minmax(175px,1fr))] gap-1.5 rounded-lg border border-destructive/50 bg-destructive/5 p-1">{dndList.map(card)}</ul>}
-        <ul className="grid grid-cols-[repeat(auto-fill,minmax(175px,1fr))] gap-1.5">{rest.map(card)}</ul>
+        {list.length > 0 && <ul className="grid grid-cols-[repeat(auto-fill,minmax(175px,1fr))] gap-1.5">{list.map(card)}</ul>}
       </div>
+      {showPinModal && <CentralPinModal onClose={() => setShowPinModal(false)} />}
       {interactTarget && (
         <InteractionModal
           contact={interactTarget}
@@ -166,6 +274,8 @@ export function MonitorView() {
   const [native, setNative] = useState(false);
   const [st, setSt] = useState<MonitorState | null>(null);
   const [webContacts, setWebContacts] = useState<Contact[]>([]);
+  const [webOrder, setWebOrder] = useState<string[]>([]);
+  const [webAliases, setWebAliases] = useState<Record<string, string>>({});
   const [now, setNow] = useState(() => Date.now());
   const [adding, setAdding] = useState(false);
   const cloud = useCloudPresenceMonitor(!native);
@@ -173,6 +283,8 @@ export function MonitorView() {
   useEffect(() => {
     if (!isNative()) {
       try { setWebContacts(JSON.parse(localStorage.getItem("contacts") || "[]")); } catch {}
+      try { setWebOrder(JSON.parse(localStorage.getItem("stationOrder") || "[]")); } catch {}
+      try { setWebAliases(JSON.parse(localStorage.getItem("stationAliases") || "{}")); } catch {}
       return;
     }
     setNative(true);
@@ -191,17 +303,24 @@ export function MonitorView() {
     const activeCalls: Record<string, number> = {};
     for (const item of Object.values(cloud.items)) {
       const online = freshCloud(item, now);
-      pres[item.ext] = online ? item.state : "offline";
+      pres[item.ext] = resolveStationPresence(item, undefined, now);
       presSince[item.ext] = item.since;
       if (online && item.state === "dnd" && item.reason) dndReasons[item.ext] = item.reason;
       if (online) aa[item.ext] = item.aa;
       if (online && item.activeCalls > 0) activeCalls[item.ext] = item.activeCalls;
     }
     const saveWeb = (list: Contact[]) => { setWebContacts(list); localStorage.setItem("contacts", JSON.stringify(list)); };
+    const saveOrder = (next: string[]) => { setWebOrder(next); localStorage.setItem("stationOrder", JSON.stringify(next)); };
+    const saveAlias = (ext: string, alias: string) => {
+      const next = { ...webAliases };
+      if (alias) next[ext] = alias; else delete next[ext];
+      setWebAliases(next);
+      localStorage.setItem("stationAliases", JSON.stringify(next));
+    };
     return (
       <div className="flex h-screen flex-col overflow-hidden bg-background">
-        <OpsPanel fill contacts={mergedContacts} pres={pres} presSince={presSince} dndReasons={dndReasons} aa={aa} activeCalls={activeCalls} cloudLive={cloud.live} now={now} semaforo={DEFAULT_SEMAFORO} registered={false}
-          onCall={() => {}} onAdd={() => setAdding(true)} onRemove={(id) => saveWeb(webContacts.filter((c) => c.id !== id))} />
+        <OpsPanel fill contacts={mergedContacts} pres={pres} presSince={presSince} dndReasons={dndReasons} aa={aa} activeCalls={activeCalls} stationOrder={webOrder} stationAliases={webAliases} cloudLive={cloud.live} now={now} semaforo={DEFAULT_SEMAFORO} registered={false}
+          onCall={() => {}} onAdd={() => setAdding(true)} onRemove={(id) => saveWeb(webContacts.filter((c) => c.id !== id))} onOrderChange={saveOrder} onRename={saveAlias} />
         {adding && <ContactModal onClose={() => setAdding(false)} onAdd={(c) => { saveWeb([...webContacts, c]); setAdding(false); }} />}
       </div>
     );
@@ -211,8 +330,8 @@ export function MonitorView() {
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-background">
       <TitleBar title="Monitoramento de operadores" />
-      <OpsPanel fill contacts={contacts} pres={st?.pres || {}} presSince={st?.presSince || {}} dndReasons={st?.dndReasons || {}} aa={st?.aa || {}} activeCalls={st?.activeCalls || {}} cloudLive={!!st?.cloudLive} senderExt={st?.senderExt || ""} senderName={st?.senderName || "Supervisão"} now={now} semaforo={st?.semaforo || DEFAULT_SEMAFORO} registered={!!st?.registered}
-        onCall={(ext) => nEmit("monitor-dial", ext)} onAdd={() => setAdding(true)} onRemove={(id) => nEmit("monitor-contacts", contacts.filter((c) => !c.auto && c.id !== id))} />
+      <OpsPanel fill contacts={contacts} pres={st?.pres || {}} presSince={st?.presSince || {}} dndReasons={st?.dndReasons || {}} aa={st?.aa || {}} activeCalls={st?.activeCalls || {}} stationOrder={st?.stationOrder || []} stationAliases={st?.stationAliases || {}} cloudLive={!!st?.cloudLive} senderExt={st?.senderExt || ""} senderName={st?.senderName || "Supervisão"} now={now} semaforo={st?.semaforo || DEFAULT_SEMAFORO} registered={!!st?.registered}
+        onCall={(ext) => nEmit("monitor-dial", ext)} onAdd={() => setAdding(true)} onRemove={(id) => nEmit("monitor-contacts", contacts.filter((c) => !c.auto && c.id !== id))} onOrderChange={(ord) => nEmit("monitor-order", ord)} onRename={(ext, alias) => nEmit("monitor-rename", { ext, alias })} />
       {adding && <ContactModal onClose={() => setAdding(false)} onAdd={(c) => { nEmit("monitor-contacts", [...contacts.filter((x) => !x.auto), c]); setAdding(false); }} />}
     </div>
   );

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { checkPin, parsePresence, settlePresence, pinChangeError, trafficLight, classifyDialKey, isEditableElement, DND_NOTIFY_GRACE_MS, EMERGENCY_CODE } from "@/lib/softphone";
-import { formatDuration, addHistory, connectHistory, finishHistory, historyNumber, freshCloud, cloudFromRpc, cloudFromRealtime, mergeContactsWithCloud, HISTORY_LIMIT, CLOUD_TTL_MS, DND_OFF_CODE, type HistoryEntry, type CloudPresence } from "@/lib/softphone";
+import { checkPin, parsePresence, settlePresence, pinChangeError, centralPinInputError, trafficLight, classifyDialKey, isEditableElement, DND_NOTIFY_GRACE_MS, EMERGENCY_CODE, PIN_MAX_ATTEMPTS, PIN_LOCKOUT_MS, isPinLocked, pinLockRemainingMs, recordPinFailure, resetPinGuard } from "@/lib/softphone";
+import { formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, formatRelativeAge, freshCloud, resolveStationPresence, cloudFromRpc, cloudFromRealtime, mergeContactsWithCloud, orderContacts, moveStation, reorderStation, HISTORY_LIMIT, CLOUD_TTL_MS, DND_OFF_CODE, type HistoryEntry, type CloudPresence } from "@/lib/softphone";
 import { parseInteraction, interactionSummary, QUICK_MESSAGES, QUICK_REACTIONS, INTERACTION_MAX_PAYLOAD } from "@/lib/interactions";
 describe("app PIN", () => {
   it("factory PIN is 1234", () => expect(checkPin("1234")).toBe(true));
@@ -153,5 +153,77 @@ describe("interações ao vivo do supervisor", () => {
     expect(parseInteraction({ id: "bad", target_ext: "2106", kind: "unknown_cmd" })).toBeNull();
     expect(QUICK_MESSAGES.length).toBeGreaterThanOrEqual(3);
     expect(QUICK_REACTIONS.map((r) => r.emoji)).toEqual(["👍", "⏰", "⚠️"]);
+  });
+});
+
+describe("bloqueio anti-chute do PIN e troca centralizada", () => {
+  it("bloqueia por 5 minutos após 3 tentativas incorretas e libera depois", () => {
+    let g = resetPinGuard();
+    g = recordPinFailure(g, 1_000);
+    expect(isPinLocked(g, 1_000)).toBe(false);
+    expect(g.attempts).toBe(1);
+    g = recordPinFailure(g, 2_000);
+    expect(isPinLocked(g, 2_000)).toBe(false);
+    expect(g.attempts).toBe(2);
+    g = recordPinFailure(g, 3_000);
+    expect(PIN_MAX_ATTEMPTS).toBe(3);
+    expect(PIN_LOCKOUT_MS).toBe(300_000);
+    expect(isPinLocked(g, 3_000)).toBe(true);
+    expect(pinLockRemainingMs(g, 3_000)).toBe(300_000);
+    expect(isPinLocked(g, 303_000)).toBe(false);
+    const afterExpiry = recordPinFailure(g, 304_000);
+    expect(afterExpiry.attempts).toBe(1);
+    expect(isPinLocked(afterExpiry, 304_000)).toBe(false);
+  });
+  it("valida formato da troca centralizada de PIN (4 a 8 dígitos)", () => {
+    expect(centralPinInputError("", "5678", "5678")).toBe("Informe o PIN atual");
+    expect(centralPinInputError("1234", "12", "12")).toBe("O novo PIN deve ter de 4 a 8 números");
+    expect(centralPinInputError("1234", "5678", "5679")).toBe("Os novos PINs não coincidem");
+    expect(centralPinInputError("1234", "5678", "5678")).toBeNull();
+  });
+});
+
+describe("status offline definitivo e posições fixas das estações", () => {
+  const offlineCloud: CloudPresence = { ext: "2105", name: "Supervisor", state: "offline", reason: "", aa: true, activeCalls: 0, since: 1_000, receivedAt: 1_000 };
+  it("mantém offline na nuvem mesmo se o Issabel BLF reportar idle após expirar o heartbeat", () => {
+    expect(resolveStationPresence(offlineCloud, "idle", 1_000 + CLOUD_TTL_MS + 60_000)).toBe("offline");
+    expect(resolveStationPresence(offlineCloud, "idle", 5_000)).toBe("offline");
+  });
+  it("usa o BLF apenas quando o ramal nunca reportou na nuvem", () => {
+    expect(resolveStationPresence(undefined, "busy", 5_000)).toBe("busy");
+    expect(resolveStationPresence(undefined, undefined, 5_000)).toBe("unknown");
+  });
+  it("mantém ordem fixa definida pelo supervisor e permite mover ou arrastar", () => {
+    const list = [
+      { id: "1", name: "A", ext: "2100", blf: true },
+      { id: "2", name: "B", ext: "2102", blf: true },
+      { id: "3", name: "C", ext: "2105", blf: true },
+    ];
+    const ordered = orderContacts(list, ["2105", "2100"]);
+    expect(ordered.map((c) => c.ext)).toEqual(["2105", "2100", "2102"]);
+    expect(moveStation(["2105", "2100"], ["2105", "2100", "2102"], "2102", -1)).toEqual(["2105", "2102", "2100"]);
+    expect(reorderStation(["2105", "2100", "2102"], ["2105", "2100", "2102"], "2102", "2105")).toEqual(["2102", "2105", "2100"]);
+  });
+});
+
+describe("lupa no histórico e último atendimento por destino", () => {
+  const items: HistoryEntry[] = [
+    { id: "1", callId: "c1", peer: "Apto 101 (2103)", direction: "incoming", startedAt: 10, connectedAt: 11, endedAt: 50 },
+    { id: "2", callId: "c2", peer: "2099", direction: "outgoing", startedAt: 20, connectedAt: 21, endedAt: 60 },
+  ];
+  it("filtra chamadas por número ou nome", () => {
+    expect(filterHistory(items, "2103").map((h) => h.id)).toEqual(["1"]);
+    expect(filterHistory(items, "apto").map((h) => h.id)).toEqual(["1"]);
+    expect(filterHistory(items, "2099").map((h) => h.id)).toEqual(["2"]);
+    expect(filterHistory(items, "")).toHaveLength(2);
+  });
+  it("ignora códigos de serviço no último atendimento e formata idade relativa", () => {
+    expect(isTrackablePeer("*78")).toBe(false);
+    expect(isTrackablePeer("*79")).toBe(false);
+    expect(isTrackablePeer("*2")).toBe(false);
+    expect(isTrackablePeer("Apto 101 (2103)")).toBe(true);
+    expect(formatRelativeAge(15_000)).toBe("agora");
+    expect(formatRelativeAge(4 * 60_000)).toBe("há 4 min");
+    expect(formatRelativeAge(95 * 60_000)).toBe("há 1h 35m");
   });
 });

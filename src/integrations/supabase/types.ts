@@ -14,6 +14,33 @@ export type Database = {
   }
   public: {
     Tables: {
+      last_contacts: {
+        Row: {
+          direction: string
+          duration_sec: number
+          ended_at: string
+          operator_ext: string
+          operator_name: string
+          peer: string
+        }
+        Insert: {
+          direction?: string
+          duration_sec?: number
+          ended_at?: string
+          operator_ext: string
+          operator_name?: string
+          peer: string
+        }
+        Update: {
+          direction?: string
+          duration_sec?: number
+          ended_at?: string
+          operator_ext?: string
+          operator_name?: string
+          peer?: string
+        }
+        Relationships: []
+      }
       operator_interactions: {
         Row: {
           acknowledged_at: string | null
@@ -80,11 +107,75 @@ export type Database = {
         }
         Relationships: []
       }
+      supervisor_alerts: {
+        Row: {
+          created_at: string
+          details: string
+          ext: string
+          id: string
+          kind: string
+          operator_name: string
+        }
+        Insert: {
+          created_at?: string
+          details?: string
+          ext: string
+          id?: string
+          kind: string
+          operator_name?: string
+        }
+        Update: {
+          created_at?: string
+          details?: string
+          ext?: string
+          id?: string
+          kind?: string
+          operator_name?: string
+        }
+        Relationships: []
+      }
+      team_security: {
+        Row: {
+          id: number
+          pin_hash: string
+          pin_version: number
+          updated_at: string
+        }
+        Insert: {
+          id?: number
+          pin_hash: string
+          pin_version?: number
+          updated_at?: string
+        }
+        Update: {
+          id?: number
+          pin_hash?: string
+          pin_version?: number
+          updated_at?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
     }
     Functions: {
+      change_team_pin: {
+        Args: { p_current_pin: string; p_new_pin: string }
+        Returns: boolean
+      }
+      get_last_contact: {
+        Args: { p_peer: string }
+        Returns: {
+          age_ms: number
+          direction: string
+          duration_sec: number
+          ended_at: string
+          operator_ext: string
+          operator_name: string
+          peer: string
+        }[]
+      }
       list_operator_presence: {
         Args: never
         Returns: {
@@ -100,6 +191,7 @@ export type Database = {
           updated_at: string
         }[]
       }
+      verify_team_pin: { Args: { p_pin: string }; Returns: boolean }
     }
     Enums: {
       [_ in never]: never

@@ -1,18 +1,21 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { Phone, PhoneOff, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, ShieldCheck, PanelRightClose, PanelRightOpen, LogOut, Power, Plus, Pause, Play, Siren, Bell, Pin, History as HistoryIcon, ArrowDownLeft, ArrowUpRight } from "lucide-react";
+import { Phone, PhoneOff, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, ShieldCheck, PanelRightClose, PanelRightOpen, LogOut, Power, Plus, Pause, Play, Siren, Bell, Pin, History as HistoryIcon, ArrowDownLeft, ArrowUpRight, Search, X, KeyRound, ExternalLink } from "lucide-react";
 import { z } from "zod";
-import { APP_VERSION, checkPin, pinChangeError, parsePresence, settlePresence, DEFAULT_PIN, DND_ON_CODE, DND_OFF_CODE, DND_REASONS, EMERGENCY_CODE, formatDuration, addHistory, connectHistory, finishHistory, historyNumber, freshCloud, mergeContactsWithCloud, classifyDialKey, isEditableElement, HISTORY_LIMIT, type HistoryEntry, type Presence } from "@/lib/softphone";
+import { APP_VERSION, parsePresence, settlePresence, DND_ON_CODE, DND_OFF_CODE, DND_REASONS, EMERGENCY_CODE, formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, freshCloud, resolveStationPresence, mergeContactsWithCloud, classifyDialKey, isEditableElement, HISTORY_LIMIT, PIN_MAX_ATTEMPTS, isPinLocked, pinLockRemainingMs, recordPinFailure, resetPinGuard, type HistoryEntry, type PinGuardState, type Presence } from "@/lib/softphone";
 import { publishOperatorPresence, useCloudPresenceMonitor, useCloudPresencePublisher } from "@/lib/cloud-presence";
+import { verifyCentralPin, reportAaDisabled, recordLastContact, useLastContact } from "@/lib/cloud-extras";
 import { acknowledgeInteraction, useOperatorInteractions, type OperatorInteraction } from "@/lib/interactions";
 import { keyTone, incomingAlert, nudgeAlert, messageAlert, reactionAlert } from "@/lib/sounds";
-import { isNative, nInvoke, nListen, nEmit, setOnTop, openMonitor, closeMonitor } from "@/lib/native-sip";
+import { isNative, nInvoke, nListen, nEmit, setOnTop, openMonitor, closeMonitor, openCallWindow, closeCallWindow } from "@/lib/native-sip";
 import { Modal, TitleBar, OpsPanel, ContactModal, MonitorView, presenceCounts, DEFAULT_SEMAFORO, type Contact, type Semaforo, type MonitorState } from "@/components/softphone-ui";
+import { CallWindowView, LastContactStrip, WebFloatingCall, CALL_LABEL, type CallStatus, type CallWindowAction, type CallWindowState, type UiCall } from "@/components/call-window";
+import { CentralPinModal } from "@/components/pin-modal";
 import { OperatorAlertBanner } from "@/components/interaction-ui";
 
-type Search = { view?: "monitor" };
+type Search = { view?: "monitor" | "call" };
 export const Route = createFileRoute("/")({
-  validateSearch: (s: Record<string, unknown>): Search => (s["view"] === "monitor" ? { view: "monitor" } : {}),
+  validateSearch: (s: Record<string, unknown>): Search => (s["view"] === "monitor" ? { view: "monitor" } : s["view"] === "call" ? { view: "call" } : {}),
   head: () => ({
     meta: [
       { title: "Softphone SIP — Issabel" },
@@ -28,7 +31,9 @@ export const Route = createFileRoute("/")({
 
 function Page() {
   const { view } = Route.useSearch();
-  return view === "monitor" ? <MonitorView /> : <Softphone />;
+  if (view === "monitor") return <MonitorView />;
+  if (view === "call") return <CallWindowView />;
+  return <Softphone />;
 }
 
 type Cfg = { user: string; domain: string; login: string; password: string; ws: string };
@@ -46,9 +51,6 @@ const KEYS: [string, string][] = [
   ["7", "PQRS"], ["8", "TUV"], ["9", "WXYZ"], ["*", ""], ["0", "+"], ["#", ""],
 ];
 type RegState = "off" | "connecting" | "registered" | "failed";
-type CallStatus = "ringing" | "calling" | "active" | "held";
-type UiCall = { id: string; peer: string; state: CallStatus };
-const CALL_LABEL: Record<CallStatus, string> = { ringing: "Chamada recebida", calling: "Chamando…", active: "Em chamada", held: "Em espera" };
 const input = "mt-1 w-full rounded-lg border border-input bg-secondary px-3 py-1.5 text-sm text-foreground outline-none focus:border-primary";
 
 function Softphone() {
@@ -68,15 +70,22 @@ function Softphone() {
   const [dnd, setDnd] = useState(false);
   const [autoAnswer, setAutoAnswer] = useState(true);
   const [pin, setPin] = useState("");
-  const [pinErr, setPinErr] = useState(false);
+  const [pinErrMsg, setPinErrMsg] = useState("");
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinGuard, setPinGuard] = useState<PinGuardState>(resetPinGuard);
   const [log, setLog] = useState("");
   const [supervisor, setSupervisor] = useState(false);
   const [contacts, setContacts] = useState<Contact[]>([]);
+  const [stationOrder, setStationOrder] = useState<string[]>([]);
+  const [stationAliases, setStationAliases] = useState<Record<string, string>>({});
   const [pres, setPres] = useState<Record<string, Presence>>({});
   const [newC, setNewC] = useState(false);
   const [pinFor, setPinFor] = useState<null | "aa" | "cfg">(null);
-  const [appPin, setAppPin] = useState(DEFAULT_PIN);
+  const [showCentralPin, setShowCentralPin] = useState(false);
   const [onTop, setOnTopState] = useState(false);
+  const [singleCallMode, setSingleCallMode] = useState(true);
+  const [operatorName, setOperatorName] = useState("");
+  const [shiftName, setShiftName] = useState("");
   const [alertVol, setAlertVol] = useState(100);
   const [semaforo, setSemaforo] = useState<Semaforo>(DEFAULT_SEMAFORO);
   const [dndReason, setDndReason] = useState("");
@@ -88,11 +97,10 @@ function Softphone() {
   const [offDuty, setOffDuty] = useState<number | null>(null);
   const [presSince, setPresSince] = useState<Record<string, number>>({});
   const [now, setNow] = useState(() => Date.now());
-  const [pw, setPw] = useState({ current: "", next: "", confirmation: "" });
-  const [pwErr, setPwErr] = useState("");
   const [dndBusy, setDndBusy] = useState(false);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [showHistory, setShowHistory] = useState(false);
+  const [historyQuery, setHistoryQuery] = useState("");
   const [alerts, setAlerts] = useState<OperatorInteraction[]>([]);
   const [reaction, setReaction] = useState<OperatorInteraction | null>(null);
 
@@ -113,6 +121,8 @@ function Softphone() {
   const numberRef = useRef(number);
   const volumeRef = useRef(volume);
   const reactionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ownExtRef = useRef("");
+  const opNameRef = useRef("");
   autoRef.current = autoAnswer;
   dndRef.current = dnd;
   regRef.current = reg;
@@ -142,11 +152,23 @@ function Softphone() {
     if (found && found.state !== "active" && state === "active") storeHistory(connectHistory(historyRef.current, id, Date.now()));
     const next = found
       ? cur.map((c) => c.id === id ? { ...c, peer: peer || c.peer, state } : c)
-      : [...cur, { id, peer: peer || "Desconhecido", state }];
+      : [...cur, { id, peer: peer || "Desconhecido", state, startedAt: Date.now() }];
     storeCalls(next);
   }
   function removeCall(id: string) {
-    storeHistory(finishHistory(historyRef.current, id, Date.now()));
+    const endedAt = Date.now();
+    const entry = historyRef.current.find((h) => h.callId === id);
+    storeHistory(finishHistory(historyRef.current, id, endedAt));
+    if (entry && ownExtRef.current) {
+      const durSec = entry.connectedAt !== null ? Math.max(0, Math.round((endedAt - entry.connectedAt) / 1000)) : 0;
+      void recordLastContact({
+        peer: entry.peer,
+        operatorExt: ownExtRef.current,
+        operatorName: opNameRef.current || ownExtRef.current,
+        direction: entry.direction,
+        durationSec: durSec,
+      });
+    }
     const next = callsRef.current.filter((c) => c.id !== id);
     storeCalls(next);
     delete sessionsRef.current[id];
@@ -205,22 +227,34 @@ function Softphone() {
     const off = Number(localStorage.getItem("offDuty")) || null;
     setOffDuty(off);
     const saved = localStorage.getItem("sipcfg");
+    let initialName = localStorage.getItem("operatorName") || "";
     if (saved) {
       try {
         const parsed = cfgSchema.safeParse(JSON.parse(saved));
-        if (parsed.success) { setCfg(parsed.data); setSavedCfg(parsed.data); if (!off) connect(parsed.data); }
-        else setShowCfg(true);
+        if (parsed.success) {
+          setCfg(parsed.data); setSavedCfg(parsed.data);
+          if (!initialName) initialName = parsed.data.user || parsed.data.login;
+          if (!off) connect(parsed.data);
+        } else setShowCfg(true);
       } catch { setShowCfg(true); }
     } else setShowCfg(true);
+    setOperatorName(initialName);
+    setShiftName(initialName);
     setDnd(localStorage.getItem("dnd") === "1");
     setDndSince(Number(localStorage.getItem("dndSince")) || null);
     setSupervisor(localStorage.getItem("supervisor") === "1");
     setDndReason(localStorage.getItem("dndReason") || "");
-    setAppPin(localStorage.getItem("appPin") || DEFAULT_PIN);
+    setSingleCallMode(localStorage.getItem("singleCallMode") !== "0");
     const top = localStorage.getItem("onTop") === "1"; setOnTopState(top); setOnTop(top);
     const av = Number(localStorage.getItem("alertVol")); if (localStorage.getItem("alertVol") !== null && av >= 0 && av <= 100) setAlertVol(av);
     try { setSemaforo({ ...DEFAULT_SEMAFORO, ...JSON.parse(localStorage.getItem("semaforo") || "{}") }); } catch {}
     try { setContacts(JSON.parse(localStorage.getItem("contacts") || "[]")); } catch {}
+    try { setStationOrder(JSON.parse(localStorage.getItem("stationOrder") || "[]")); } catch {}
+    try { setStationAliases(JSON.parse(localStorage.getItem("stationAliases") || "{}")); } catch {}
+    try {
+      const g = JSON.parse(localStorage.getItem("pinGuard") || "null");
+      if (g && typeof g.attempts === "number" && typeof g.lockedUntil === "number") setPinGuard(g);
+    } catch {}
     try {
       const savedHistory = JSON.parse(localStorage.getItem("callHistory") || "[]");
       if (Array.isArray(savedHistory)) { historyRef.current = savedHistory.slice(0, HISTORY_LIMIT); setHistory(historyRef.current); }
@@ -254,16 +288,21 @@ function Softphone() {
   useEffect(() => { if (gainRef.current) gainRef.current.gain.value = micVol / 100; }, [micVol]);
 
   const ownExt = (savedCfg.login || savedCfg.user).trim();
+  const operatorDisplayName = (operatorName || savedCfg.user || savedCfg.login || "").trim();
+  ownExtRef.current = ownExt;
+  opNameRef.current = operatorDisplayName;
   const activeCallCount = calls.filter((c) => c.state === "active" || c.state === "calling" || c.state === "held").length;
   const ownPresence: Presence = offDuty ? "offline" : dnd ? "dnd"
     : activeCallCount > 0 ? "busy"
     : calls.some((c) => c.state === "ringing") ? "ringing"
     : reg === "registered" ? "idle" : "offline";
   const cloudOk = useCloudPresencePublisher(
-    ownExt ? { ext: ownExt, name: savedCfg.user || savedCfg.login, state: ownPresence, reason: dnd ? dndReason : "", aa: autoAnswer, activeCalls: activeCallCount } : null,
+    ownExt ? { ext: ownExt, name: operatorDisplayName || ownExt, state: ownPresence, reason: dnd ? dndReason : "", aa: autoAnswer, activeCalls: activeCallCount } : null,
     !!offDuty,
   );
   const cloudMonitor = useCloudPresenceMonitor(supervisor);
+  const lastContactPeer = selected?.peer || (number.length >= 3 ? number : "");
+  const lastContact = useLastContact(lastContactPeer, selected ? 2 : 3);
 
   function handleIncomingInteraction(item: OperatorInteraction) {
     if (item.kind === "reaction") {
@@ -302,50 +341,76 @@ function Softphone() {
   useEffect(() => {
     if (!ownExt) return;
     const onLeave = () => {
-      void publishOperatorPresence({ ext: ownExt, name: savedCfg.user || savedCfg.login, state: "offline", reason: "", aa: autoRef.current, activeCalls: 0 });
+      void publishOperatorPresence({ ext: ownExt, name: operatorDisplayName || ownExt, state: "offline", reason: "", aa: autoRef.current, activeCalls: 0 });
     };
     window.addEventListener("beforeunload", onLeave);
     return () => window.removeEventListener("beforeunload", onLeave);
-  }, [ownExt, savedCfg.user, savedCfg.login]);
+  }, [ownExt, operatorDisplayName]);
 
   const showPanel = supervisor && panelOpen && !native;
   function togglePanel() {
     if (native) { openMonitor(onTop); return; }
     const n = !panelOpen; setPanelOpen(n); localStorage.setItem("panelOpen", n ? "1" : "0");
   }
-  // Auditoria em tempo real na nuvem complementa o BLF e descobre estações automaticamente.
+  // Nuvem tem autoridade absoluta sobre plantão/offline; BLF atua apenas em ramais sem Softphone.
   const mergedContacts = mergeContactsWithCloud(contacts, cloudMonitor.items, now);
-  const mergedPres: Record<string, Presence> = { ...pres };
+  const mergedPres: Record<string, Presence> = {};
   const mergedSince: Record<string, number> = { ...presSince };
   const mergedReasons: Record<string, string> = {};
   const mergedAa: Record<string, boolean> = {};
   const mergedActiveCalls: Record<string, number> = {};
-  for (const ext of new Set([cfg.user, cfg.login].filter(Boolean))) mergedAa[ext] = autoAnswer;
-  if (dnd && dndReason) for (const ext of new Set([cfg.user, cfg.login].filter(Boolean))) mergedReasons[ext] = dndReason;
+  for (const c of mergedContacts) mergedPres[c.ext] = resolveStationPresence(cloudMonitor.items[c.ext], pres[c.ext], now);
   for (const item of Object.values(cloudMonitor.items)) {
-    if (freshCloud(item, now)) {
-      mergedPres[item.ext] = item.state;
-      mergedSince[item.ext] = item.since;
-      if (item.state === "dnd" && item.reason) mergedReasons[item.ext] = item.reason;
-      mergedAa[item.ext] = item.aa;
-      if (item.activeCalls > 0) mergedActiveCalls[item.ext] = item.activeCalls;
-    } else if (!mergedPres[item.ext] || mergedPres[item.ext] === "unknown") {
-      mergedPres[item.ext] = "offline";
-    }
+    const online = freshCloud(item, now);
+    mergedPres[item.ext] = resolveStationPresence(item, pres[item.ext], now);
+    mergedSince[item.ext] = item.since;
+    if (online && item.state === "dnd" && item.reason) mergedReasons[item.ext] = item.reason;
+    if (online) mergedAa[item.ext] = item.aa;
+    if (online && item.activeCalls > 0) mergedActiveCalls[item.ext] = item.activeCalls;
+  }
+  for (const ext of new Set([cfg.user, cfg.login].filter(Boolean))) {
+    if (!offDuty) mergedAa[ext] = autoAnswer;
+    if (!offDuty && dnd && dndReason) mergedReasons[ext] = dndReason;
   }
   // Janela de monitoramento (desktop): recebe o estado por evento e devolve discagens/contatos.
-  const senderName = savedCfg.user || savedCfg.login || "Supervisão";
-  const monRef = useRef<MonitorState>({ contacts: mergedContacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, aa: mergedAa, activeCalls: mergedActiveCalls, cloudLive: false, senderExt: ownExt, senderName, registered: false, semaforo, onTop });
-  monRef.current = { contacts: mergedContacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, aa: mergedAa, activeCalls: mergedActiveCalls, cloudLive: cloudMonitor.live, senderExt: ownExt, senderName, registered: reg === "registered", semaforo, onTop };
+  const senderName = operatorDisplayName || "Supervisão";
+  const monRef = useRef<MonitorState>({ contacts: mergedContacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, aa: mergedAa, activeCalls: mergedActiveCalls, stationOrder, stationAliases, cloudLive: false, senderExt: ownExt, senderName, registered: false, semaforo, onTop });
+  monRef.current = { contacts: mergedContacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, aa: mergedAa, activeCalls: mergedActiveCalls, stationOrder, stationAliases, cloudLive: cloudMonitor.live, senderExt: ownExt, senderName, registered: reg === "registered", semaforo, onTop };
   const dialRef = useRef<(ext: string) => void>(() => {});
   dialRef.current = (ext) => { if (reg === "registered" && calls.length < 4) call(ext); };
-  useEffect(() => { if (native && supervisor) nEmit("monitor-state", monRef.current); }, [native, supervisor, contacts, pres, presSince, reg, semaforo, onTop, cloudMonitor.items, cloudMonitor.live, dnd, dndReason, autoAnswer]);
+  useEffect(() => { if (native && supervisor) nEmit("monitor-state", monRef.current); }, [native, supervisor, contacts, stationOrder, stationAliases, pres, presSince, reg, semaforo, onTop, cloudMonitor.items, cloudMonitor.live, dnd, dndReason, autoAnswer, offDuty, operatorDisplayName]);
+
+  // Janela flutuante independente de chamadas (quando Modo chamada única está desmarcado).
+  const callWinState: CallWindowState = { calls, selectedId, muted, registered: reg === "registered", ownExt, lastContact, onTop: true };
+  const callWinRef = useRef<CallWindowState>(callWinState);
+  callWinRef.current = callWinState;
+  const callActionRef = useRef<(a: CallWindowAction) => void>(() => {});
+  callActionRef.current = (a) => {
+    if (a.type === "answer") void answer(a.id);
+    else if (a.type === "hangup") hangup(a.id);
+    else if (a.type === "hold") holdCall(a.id);
+    else if (a.type === "resume") resumeCall(a.id);
+    else if (a.type === "mute") toggleMute();
+    else if (a.type === "dial") void call(a.target);
+  };
+  useEffect(() => {
+    if (!native) return;
+    if (!singleCallMode && calls.length > 0) void openCallWindow(true);
+    else void closeCallWindow();
+  }, [native, singleCallMode, calls.length]);
+  useEffect(() => {
+    if (native && !singleCallMode && calls.length > 0) void nEmit("call-state", callWinRef.current);
+  }, [native, singleCallMode, calls, selectedId, muted, reg, lastContact]);
   useEffect(() => {
     if (!isNative()) return;
     const offs = [
       nListen("monitor-ready", () => nEmit("monitor-state", monRef.current)),
       nListen<string>("monitor-dial", (ext) => dialRef.current(ext)),
       nListen<Contact[]>("monitor-contacts", (l) => saveContacts(l)),
+      nListen<string[]>("monitor-order", (ord) => saveStationOrder(ord)),
+      nListen<{ ext: string; alias: string }>("monitor-rename", ({ ext, alias }) => saveStationAlias(ext, alias)),
+      nListen("call-ready", () => nEmit("call-state", callWinRef.current)),
+      nListen<CallWindowAction>("call-action", (a) => callActionRef.current(a)),
     ];
     return () => { offs.forEach((o) => o.then((f) => f())); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -470,7 +535,7 @@ function Softphone() {
     setNumber((n) => (n + k).slice(0, 32));
   }
 
-  const modalOpen = showCfg || showHistory || newC || pinFor !== null || askReason || emergency;
+  const modalOpen = showCfg || showHistory || showCentralPin || newC || pinFor !== null || askReason || emergency;
   const callFnRef = useRef(call);
   callFnRef.current = call;
   useEffect(() => {
@@ -556,34 +621,70 @@ function Softphone() {
     presRef.current = offline;
     setPres(offline);
     const t = Date.now(); setOffDuty(t); localStorage.setItem("offDuty", String(t));
+    setShiftName(operatorName || savedCfg.user || savedCfg.login);
+    if (ownExt) {
+      void publishOperatorPresence({ ext: ownExt, name: operatorDisplayName || ownExt, state: "offline", reason: "", aa: autoRef.current, activeCalls: 0 });
+    }
   }
   function startShift() {
+    const chosen = shiftName.trim() || savedCfg.user || savedCfg.login;
+    if (chosen) { setOperatorName(chosen); localStorage.setItem("operatorName", chosen); }
     setOffDuty(null); localStorage.removeItem("offDuty");
     presRef.current = Object.fromEntries(contacts.map((c) => [c.ext, "unknown" as Presence]));
     setPres(presRef.current);
     connect(cfg);
   }
-  function toggleAuto() { if (autoAnswer) { setPin(""); setPinErr(false); setPinFor("aa"); } else setAutoAnswer(true); }
-  function openCfg() { setPin(""); setPinErr(false); setPinFor("cfg"); }
-  function submitPin() {
-    if (!checkPin(pin, appPin)) { setPinErr(true); return; }
-    if (pinFor === "aa") setAutoAnswer(false); else setShowCfg(true);
+  function toggleAuto() { if (autoAnswer) { setPin(""); setPinErrMsg(""); setPinFor("aa"); } else setAutoAnswer(true); }
+  function openCfg() { setPin(""); setPinErrMsg(""); setPinFor("cfg"); }
+  function updatePinGuard(next: PinGuardState) { setPinGuard(next); localStorage.setItem("pinGuard", JSON.stringify(next)); }
+  async function submitPin() {
+    if (pinBusy) return;
+    const ts = Date.now();
+    if (isPinLocked(pinGuard, ts)) return;
+    if (!pin.trim()) { setPinErrMsg("Informe o PIN"); return; }
+    setPinBusy(true);
+    setPinErrMsg("");
+    const res = await verifyCentralPin(pin);
+    setPinBusy(false);
+    if (!res.ok) {
+      const next = recordPinFailure(pinGuard, Date.now());
+      updatePinGuard(next);
+      const left = Math.max(0, PIN_MAX_ATTEMPTS - next.attempts);
+      setPinErrMsg(left > 0 ? `PIN incorreto · ${left} tentativa(s) restante(s)` : "Bloqueado por 5 minutos após 3 erros");
+      return;
+    }
+    updatePinGuard(resetPinGuard());
+    if (pinFor === "aa") {
+      setAutoAnswer(false);
+      if (ownExt) void reportAaDisabled(ownExt, operatorDisplayName || ownExt);
+    } else setShowCfg(true);
     setPinFor(null);
   }
   function saveContacts(list: Contact[]) { setContacts(list); localStorage.setItem("contacts", JSON.stringify(list)); }
+  function saveStationOrder(next: string[]) { setStationOrder(next); localStorage.setItem("stationOrder", JSON.stringify(next)); }
+  function saveStationAlias(ext: string, alias: string) {
+    setStationAliases((cur) => {
+      const next = { ...cur };
+      if (alias) next[ext] = alias; else delete next[ext];
+      localStorage.setItem("stationAliases", JSON.stringify(next));
+      return next;
+    });
+  }
   function setSup(on: boolean) { setSupervisor(on); localStorage.setItem("supervisor", on ? "1" : "0"); if (!on) closeMonitor(); }
   function changeOnTop(on: boolean) { setOnTopState(on); localStorage.setItem("onTop", on ? "1" : "0"); setOnTop(on); nEmit("monitor-state", { ...monRef.current, onTop: on }); }
+  function changeSingleCallMode(on: boolean) { setSingleCallMode(on); localStorage.setItem("singleCallMode", on ? "1" : "0"); }
   function changeSemaforo(next: Semaforo) { setSemaforo(next); localStorage.setItem("semaforo", JSON.stringify(next)); }
   function save() {
     const checked = cfgSchema.safeParse(cfg);
     if (!checked.success) { setCfgErr(checked.error.issues[0]?.message || "Revise os dados"); return; }
-    const pinError = pinChangeError(appPin, pw.current, pw.next, pw.confirmation);
-    if (pinError) { setPwErr(pinError); return; }
-    if (pw.next) { setAppPin(pw.next); localStorage.setItem("appPin", pw.next); }
     localStorage.setItem("alertVol", String(alertVol));
     const next = checked.data;
     setCfg(next); setSavedCfg(next); localStorage.setItem("sipcfg", JSON.stringify(next));
-    setPw({ current: "", next: "", confirmation: "" }); setPwErr(""); setCfgErr(""); setShowCfg(false);
+    if (!operatorName && (next.user || next.login)) {
+      const fallback = next.user || next.login;
+      setOperatorName(fallback); localStorage.setItem("operatorName", fallback);
+    }
+    setCfgErr(""); setShowCfg(false);
     if (!offDuty) connect(next);
   }
 
@@ -592,17 +693,23 @@ function Softphone() {
   const dot = { off: "bg-muted-foreground", connecting: "bg-warning", registered: "bg-success", failed: "bg-destructive" }[reg];
 
   const busyCall = calls.length > 0;
+  const showInlineCall = busyCall && singleCallMode;
+  const filteredHistory = filterHistory(history, historyQuery);
+  const pinLockMs = pinLockRemainingMs(pinGuard, now);
   const iconBtn = "rounded-full p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-30";
   return (
     <div className={`flex flex-col bg-background ${native ? "h-screen overflow-hidden" : "min-h-screen"}`}>
-      {native && <TitleBar title={`Softphone${cfg.login ? ` · ${cfg.user || cfg.login}` : ""}`} maximize={false} />}
+      {native && <TitleBar title={`Softphone${operatorDisplayName ? ` · ${operatorDisplayName}` : ""}`} maximize={false} />}
       <main className={`flex min-h-0 flex-1 justify-center ${native ? "" : "items-center p-4"}`}>
         <audio ref={audioRef} autoPlay />
         <div className={`flex w-full gap-3 ${native ? "h-full" : showPanel ? "max-w-[760px]" : "max-w-[290px]"}`}>
-          <div className={`relative flex w-full shrink-0 flex-col overflow-hidden bg-card bg-[radial-gradient(120%_50%_at_50%_0%,color-mix(in_oklch,var(--primary)_10%,transparent),transparent)] p-2.5 ${native ? "h-full" : "h-[600px] max-w-[290px] rounded-3xl border border-border/50 shadow-[var(--shadow-phone)]"}`}>
+          <div className={`relative flex w-full shrink-0 flex-col overflow-y-auto overflow-x-hidden bg-card bg-[radial-gradient(120%_50%_at_50%_0%,color-mix(in_oklch,var(--primary)_10%,transparent),transparent)] p-2.5 ${native ? "h-full" : "h-[min(600px,calc(100vh-2rem))] max-w-[290px] rounded-3xl border border-border/50 shadow-[var(--shadow-phone)]"}`}>
             <header className="flex shrink-0 items-center gap-1">
               <div className="min-w-0 flex-1">
-                <p className="truncate font-display text-sm font-semibold text-foreground">{cfg.user || cfg.login || "Sem conta"}</p>
+                <p className="truncate font-display text-sm font-semibold text-foreground">
+                  {operatorDisplayName || "Sem conta"}
+                  {ownExt && operatorDisplayName && operatorDisplayName !== ownExt && <span className="ml-1 text-[10px] font-normal text-muted-foreground">({ownExt})</span>}
+                </p>
                 <p className="flex items-center gap-1.5 truncate text-[10px] text-muted-foreground">
                   <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dnd ? "bg-destructive" : dot}`} />
                   <span className="truncate">{dnd ? "Não perturbe" : statusTxt}{cfg.domain && ` · ${cfg.domain}`}</span>
@@ -621,19 +728,32 @@ function Softphone() {
 
             <OperatorAlertBanner alerts={alerts} reaction={reaction} onAck={handleAckAlert} onDismissReaction={() => setReaction(null)} />
 
-            {dnd && (
-              <div role="alert" className="mt-2 flex shrink-0 items-center justify-between gap-2 rounded-lg border border-destructive/60 bg-destructive/15 px-2 py-1 text-destructive">
-                <span className="min-w-0 truncate text-[11px] font-semibold">DND{dndReason && ` · ${dndReason}`} · <span className="font-display tabular-nums">{dndSince ? formatDuration(now - dndSince) : "--:--"}</span></span>
-                <button onClick={toggleDnd} disabled={busyCall || dndBusy} className="shrink-0 rounded-md bg-destructive px-2 py-0.5 text-[10px] font-medium text-destructive-foreground disabled:opacity-40">{dndBusy ? "Saindo…" : "Sair"}</button>
+            {dnd ? (
+              <div className="mt-1.5 grid shrink-0 grid-cols-[1fr_auto] gap-1.5">
+                <div role="alert" className="flex min-w-0 items-center justify-between gap-1.5 rounded-lg border border-destructive/60 bg-destructive/15 px-2 py-1 text-destructive">
+                  <span className="flex min-w-0 items-center gap-1 text-[10px] font-semibold"><span className="truncate">{dndReason || "DND"}</span><span className="shrink-0 font-display tabular-nums">· {dndSince ? formatDuration(now - dndSince) : "--:--"}</span></span>
+                  <button onClick={toggleDnd} disabled={busyCall || dndBusy} className="shrink-0 rounded bg-destructive px-1.5 py-0.5 text-[9px] font-semibold text-destructive-foreground disabled:opacity-40">{dndBusy ? "…" : "Sair"}</button>
+                </div>
+                <button onClick={toggleAuto} title="Atendimento automático" className={`flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition ${autoAnswer ? "border-primary/40 bg-primary/15 text-primary" : "border-border text-muted-foreground hover:bg-secondary"}`}>
+                  <Zap size={11} />AA {autoAnswer ? "ON" : "OFF"}
+                </button>
+              </div>
+            ) : (
+              <div className="mt-1.5 grid shrink-0 grid-cols-2 gap-1.5">
+                <Toggle on={dnd} onClick={toggleDnd} disabled={dndBusy || busyCall || reg !== "registered"} icon={<Moon size={13} />} label={dndBusy ? "Enviando…" : "DND"} tone="destructive" />
+                <Toggle on={autoAnswer} onClick={toggleAuto} icon={<Zap size={13} />} label="Atend. auto" tone="primary" />
               </div>
             )}
-            <div className="mt-2 grid shrink-0 grid-cols-2 gap-2">
-              <Toggle on={dnd} onClick={toggleDnd} disabled={dndBusy || busyCall || reg !== "registered"} icon={<Moon size={13} />} label={dndBusy ? "Enviando…" : "DND"} tone="destructive" />
-              <Toggle on={autoAnswer} onClick={toggleAuto} icon={<Zap size={13} />} label="Atend. auto" tone="primary" />
-            </div>
 
-            {busyCall && (
-              <div className="mt-2 flex shrink-0 gap-1 rounded-xl bg-background/60 p-1" aria-label="Linhas">
+            {busyCall && !singleCallMode && (
+              <div className="mt-1.5 flex shrink-0 items-center justify-between gap-2 rounded-lg border border-primary/40 bg-primary/10 px-2 py-1 text-[10px] text-primary">
+                <span className="truncate font-medium">{calls.length} chamada(s) na janela flutuante</span>
+                {native && <button onClick={() => void openCallWindow(true)} className="flex shrink-0 items-center gap-0.5 rounded bg-primary/20 px-1.5 py-0.5 font-semibold hover:bg-primary/30"><ExternalLink size={10} />Abrir</button>}
+              </div>
+            )}
+
+            {showInlineCall && calls.length > 1 && (
+              <div className="mt-1.5 flex shrink-0 gap-1 rounded-xl bg-background/60 p-1" aria-label="Linhas">
                 {calls.map((c, n) => (
                   <button key={c.id} onClick={() => resumeCall(c.id)} className={`flex min-w-0 flex-1 flex-col rounded-lg px-1.5 py-1 text-left transition ${c.id === selectedId && !dialing ? "bg-card text-foreground shadow ring-1 ring-primary/40" : "text-muted-foreground hover:bg-card/60"}`} title={c.state === "held" ? `Retomar ${c.peer}` : c.peer}>
                     <span className="flex items-center gap-1 text-[8px] uppercase tracking-wider">
@@ -648,44 +768,48 @@ function Softphone() {
             )}
 
             <div className="mt-1 flex shrink-0 flex-col items-center justify-center">
-              {selected && (
-                <div className="mb-1 flex w-full items-center gap-1.5 rounded-lg border border-border/70 bg-secondary/50 px-2 py-1">
+              {showInlineCall && selected && (
+                <div className="mb-0.5 flex w-full items-center gap-1.5 rounded-lg border border-border/70 bg-secondary/50 px-2 py-1">
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-display text-xs leading-tight text-foreground">{selected.peer}</p>
-                    <p className={`text-[9px] leading-tight ${callState === "held" ? "text-warning" : "text-primary"}`}>{CALL_LABEL[callState as CallStatus]}</p>
+                    <p className={`text-[9px] leading-tight tabular-nums ${callState === "held" ? "text-warning" : "text-primary"}`}>{CALL_LABEL[callState as CallStatus]}{selected.startedAt ? ` · ${formatDuration(now - selected.startedAt)}` : ""}</p>
                   </div>
                   {(callState === "active" || callState === "held") && (callState === "active"
-                    ? <button onClick={() => holdCall()} aria-label="Espera" className="flex shrink-0 items-center gap-1 rounded-full bg-warning/15 px-2 py-1 text-[10px] font-medium text-warning hover:bg-warning/25"><Pause size={11} />Espera</button>
-                    : <button onClick={() => resumeCall(selected.id)} aria-label="Retomar" className="flex shrink-0 items-center gap-1 rounded-full bg-success/15 px-2 py-1 text-[10px] font-medium text-success hover:bg-success/25"><Play size={11} />Retomar</button>)}
+                    ? <button onClick={() => holdCall()} aria-label="Espera" className="flex shrink-0 items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-[10px] font-medium text-warning hover:bg-warning/25"><Pause size={10} />Espera</button>
+                    : <button onClick={() => resumeCall(selected.id)} aria-label="Retomar" className="flex shrink-0 items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[10px] font-medium text-success hover:bg-success/25"><Play size={10} />Retomar</button>)}
+                  {calls.length === 1 && <button onClick={newLine} aria-label="Nova linha" title="Nova linha (a atual entra em espera)" className={`flex shrink-0 items-center rounded-full p-1 transition ${dialing ? "bg-primary text-primary-foreground" : "text-primary hover:bg-primary/15"}`}><Plus size={12} /></button>}
                 </div>
+              )}
+              {(singleCallMode || !busyCall) && (
+                <LastContactStrip info={lastContact} ownExt={ownExt} now={now} canCall={reg === "registered" && calls.length < 4} onCallColleague={(ext) => void call(ext)} />
               )}
               <input value={number} maxLength={32} onChange={(e) => setNumber(e.target.value.replace(/[^0-9*#+]/g, ""))} onKeyDown={(e) => { if (e.key === "Enter" && number.trim()) { e.preventDefault(); void call(); } }}
                 placeholder={selected || dialing ? "Discar apto / ramal · Enter liga" : "Digite o número"} aria-label={selected || dialing ? "Número da nova linha" : "Número"}
-                className="h-8 w-full bg-transparent text-center font-display text-lg tracking-wider text-foreground outline-none placeholder:text-[11px] placeholder:text-muted-foreground" />
+                className="h-7 w-full bg-transparent text-center font-display text-base tracking-wider text-foreground outline-none placeholder:text-[11px] placeholder:text-muted-foreground" />
             </div>
 
-            <div className="mt-1 grid min-h-0 flex-1 grid-cols-3 grid-rows-4 gap-1.5 px-3">
+            <div className="mt-1 grid min-h-[144px] flex-1 place-items-center grid-cols-3 grid-rows-4 gap-1 px-2">
               {KEYS.map(([k, sub]) => (
-                <button key={k} onMouseDown={(e) => e.preventDefault()} onClick={() => press(k)} className="mx-auto flex aspect-square h-full max-h-12 min-h-0 flex-col items-center justify-center rounded-full bg-secondary/70 text-foreground ring-1 ring-border/40 transition active:scale-90 active:bg-primary/20 hover:bg-accent">
-                  <span className="font-display text-base leading-none">{k}</span>{sub && <span className="mt-0.5 text-[7px] leading-none tracking-widest text-muted-foreground">{sub}</span>}
+                <button key={k} onMouseDown={(e) => e.preventDefault()} onClick={() => press(k)} className="flex aspect-square h-full min-h-[32px] max-h-11 flex-col items-center justify-center rounded-full bg-secondary/70 text-foreground ring-1 ring-border/40 transition active:scale-90 active:bg-primary/20 hover:bg-accent">
+                  <span className="font-display text-base leading-none">{k}</span>{sub && <span className="mt-0.5 text-[7px] leading-none tracking-widest text-muted-foreground [@media(max-height:530px)]:hidden">{sub}</span>}
                 </button>
               ))}
             </div>
 
-            <div className="mt-1.5 flex shrink-0 items-center justify-center gap-3">
-              <button aria-label="Mudo" onClick={toggleMute} disabled={callState !== "active"} className="rounded-full p-2 text-muted-foreground disabled:opacity-30 hover:bg-secondary">{muted ? <MicOff size={18} /> : <Mic size={18} />}</button>
-              {callState === "ringing" ? (
+            <div className="mt-1 flex shrink-0 items-center justify-center gap-3">
+              <button aria-label="Mudo" onClick={toggleMute} disabled={callState !== "active"} className="rounded-full p-1.5 text-muted-foreground disabled:opacity-30 hover:bg-secondary">{muted ? <MicOff size={17} /> : <Mic size={17} />}</button>
+              {callState === "ringing" && singleCallMode ? (
                 <>
                   <button aria-label="Atender" onClick={() => answer()} className="flex h-10 w-10 items-center justify-center rounded-full bg-success text-success-foreground"><Phone size={17} /></button>
                   <button aria-label="Recusar" onClick={() => hangup()} className="flex h-10 w-10 items-center justify-center rounded-full bg-destructive text-destructive-foreground"><PhoneOff size={17} /></button>
                 </>
               ) : (
                 <>
-                  {selected && <button aria-label="Desligar" onClick={() => hangup()} className="flex h-10 w-10 items-center justify-center rounded-full bg-destructive text-destructive-foreground transition active:scale-95"><PhoneOff size={17} /></button>}
+                  {selected && singleCallMode && <button aria-label="Desligar" onClick={() => hangup()} className="flex h-10 w-10 items-center justify-center rounded-full bg-destructive text-destructive-foreground transition active:scale-95"><PhoneOff size={17} /></button>}
                   <button aria-label={selected ? "Nova ligação" : "Ligar"} title={selected ? "Nova ligação: a atual entra em espera" : "Ligar"} onClick={() => call()} disabled={reg !== "registered" || !number || calls.length >= 4} className="flex h-10 w-10 items-center justify-center rounded-full bg-success text-success-foreground shadow-lg transition active:scale-95 disabled:opacity-40"><Phone size={17} /></button>
                 </>
               )}
-              <button aria-label="Apagar" onClick={() => setNumber((n) => n.slice(0, -1))} className="rounded-full p-2 text-muted-foreground hover:bg-secondary"><Delete size={18} /></button>
+              <button aria-label="Apagar" onClick={() => setNumber((n) => n.slice(0, -1))} className="rounded-full p-1.5 text-muted-foreground hover:bg-secondary"><Delete size={17} /></button>
             </div>
 
             <div className="mt-1.5 grid shrink-0 grid-cols-2 gap-2 text-muted-foreground">
@@ -698,15 +822,31 @@ function Softphone() {
               <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-card/95 p-5 text-center backdrop-blur">
                 <span className="flex h-14 w-14 items-center justify-center rounded-full bg-secondary text-muted-foreground"><Power size={25} /></span>
                 <div><p className="font-display text-lg font-semibold text-foreground">Plantão encerrado</p><p className="mt-1 text-xs text-muted-foreground">às {new Date(offDuty).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })} · ramal inativo</p></div>
+                <label className="w-full text-left text-[11px] text-muted-foreground">
+                  Operador no plantão
+                  <input
+                    autoFocus
+                    maxLength={40}
+                    value={shiftName}
+                    placeholder={savedCfg.user || savedCfg.login || "Seu nome"}
+                    aria-label="Nome do operador"
+                    onChange={(e) => setShiftName(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter") startShift(); }}
+                    className="mt-1 w-full rounded-xl border border-input bg-secondary px-3 py-2 text-center text-sm font-medium text-foreground outline-none focus:border-primary"
+                  />
+                </label>
                 <button onClick={startShift} className="flex items-center gap-2 rounded-xl bg-success px-5 py-2.5 text-sm font-medium text-success-foreground shadow-lg transition active:scale-95"><Phone size={16} /> Iniciar plantão</button>
               </div>
             )}
           </div>
           {showPanel && (
-            <OpsPanel contacts={mergedContacts} pres={mergedPres} presSince={mergedSince} dndReasons={mergedReasons} aa={mergedAa} activeCalls={mergedActiveCalls} cloudLive={cloudMonitor.live} senderExt={ownExt} senderName={senderName} now={now} semaforo={semaforo} registered={reg === "registered"}
-              onCall={(ext) => dialRef.current(ext)} onAdd={() => setNewC(true)} onRemove={(id) => saveContacts(contacts.filter((c) => c.id !== id))} />
+            <OpsPanel contacts={mergedContacts} pres={mergedPres} presSince={mergedSince} dndReasons={mergedReasons} aa={mergedAa} activeCalls={mergedActiveCalls} stationOrder={stationOrder} stationAliases={stationAliases} cloudLive={cloudMonitor.live} senderExt={ownExt} senderName={senderName} now={now} semaforo={semaforo} registered={reg === "registered"}
+              onCall={(ext) => dialRef.current(ext)} onAdd={() => setNewC(true)} onRemove={(id) => saveContacts(contacts.filter((c) => c.id !== id))} onOrderChange={saveStationOrder} onRename={saveStationAlias} />
           )}
         </div>
+        {!native && !singleCallMode && busyCall && (
+          <WebFloatingCall state={callWinState} now={now} onAction={(a) => callActionRef.current(a)} onDock={() => changeSingleCallMode(true)} />
+        )}
 
         {showCfg && (
           <Modal title="Configurações" onClose={() => setShowCfg(false)}>
@@ -719,6 +859,7 @@ function Softphone() {
 
             <p className="pt-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Preferências</p>
             <label className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-xs text-foreground"><span className="flex items-center gap-2"><Pin size={13} />Sempre no topo</span><input type="checkbox" checked={onTop} onChange={(e) => changeOnTop(e.target.checked)} className="accent-[var(--primary)]" /></label>
+            <label className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-xs text-foreground"><span>Modo chamada única</span><input type="checkbox" checked={singleCallMode} onChange={(e) => changeSingleCallMode(e.target.checked)} className="accent-[var(--primary)]" /></label>
             <div className="rounded-lg border border-border px-3 py-2 text-xs text-foreground">
               <span className="flex items-center gap-2"><Bell size={13} />Alerta sonoro de chamada <span className="ml-auto text-muted-foreground">{alertVol === 0 ? "mudo" : alertVol}</span></span>
               <div className="mt-1 flex items-center gap-2"><input type="range" min={0} max={100} value={alertVol} onChange={(e) => setAlertVol(+e.target.value)} className="w-full accent-[var(--primary)]" aria-label="Volume do alerta de chamada" /><button onClick={() => incomingAlert(alertVol)} className="rounded-md bg-secondary px-2 py-0.5 text-[10px]">Testar</button></div>
@@ -738,19 +879,14 @@ function Softphone() {
               })()}
             </div>
 
-            <details className="rounded-lg border border-border px-3 py-2 text-xs text-muted-foreground">
-              <summary className="cursor-pointer">Alterar PIN (configurações e atend. auto)</summary>
-              {([["current", "PIN atual"], ["next", "Novo PIN"], ["confirmation", "Repita o novo PIN"]] as const).map(([k, label]) => (
-                <label key={k} className="mt-2 block">{label}<input type="password" inputMode="numeric" maxLength={8} value={pw[k]} onChange={(e) => { setPw({ ...pw, [k]: e.target.value.replace(/\D/g, "") }); setPwErr(""); }} className={input} /></label>
-              ))}
-              {pwErr && <p className="mt-2 text-destructive">{pwErr}</p>}
-            </details>
-
             <details className="rounded-lg border border-border px-3 py-2 text-xs text-muted-foreground" open={supervisor}>
               <summary className="cursor-pointer">Gestão</summary>
               <label className="mt-2 flex items-center justify-between text-foreground"><span className="flex items-center gap-2"><ShieldCheck size={13} />Modo supervisor</span><input type="checkbox" checked={supervisor} onChange={(e) => setSup(e.target.checked)} className="accent-[var(--primary)]" /></label>
               {supervisor && (
                 <div className="mt-2 space-y-2 border-t border-border pt-2">
+                  <button type="button" onClick={() => setShowCentralPin(true)} className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-primary/20">
+                    <KeyRound size={13} /> Alterar PIN central da equipe
+                  </button>
                   <label className="flex items-center justify-between text-foreground">Semáforo de atendimento<input type="checkbox" checked={semaforo.on} onChange={(e) => changeSemaforo({ ...semaforo, on: e.target.checked })} className="accent-[var(--primary)]" /></label>
                   {semaforo.on && (
                     <div className="grid grid-cols-2 gap-2">
@@ -768,10 +904,27 @@ function Softphone() {
         )}
 
         {showHistory && (
-          <Modal title="Últimas chamadas" onClose={() => setShowHistory(false)}>
+          <Modal title="Últimas chamadas" onClose={() => { setShowHistory(false); setHistoryQuery(""); }}>
+            <div className="relative">
+              <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+              <input
+                value={historyQuery}
+                maxLength={40}
+                onChange={(e) => setHistoryQuery(e.target.value)}
+                placeholder="Buscar por ramal ou número…"
+                aria-label="Buscar no histórico"
+                className="w-full rounded-xl border border-input bg-secondary py-1.5 pl-8 pr-8 text-xs text-foreground outline-none focus:border-primary"
+              />
+              {historyQuery && (
+                <button aria-label="Limpar busca" onClick={() => setHistoryQuery("")} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+                  <X size={13} />
+                </button>
+              )}
+            </div>
             {history.length === 0 ? <p className="py-6 text-center text-xs text-muted-foreground">Nenhuma chamada registrada.</p> : (
+              filteredHistory.length === 0 ? <p className="py-6 text-center text-xs text-muted-foreground">Nenhuma chamada encontrada para "{historyQuery}".</p> : (
               <ul className="max-h-[55vh] space-y-1 overflow-y-auto">
-                {history.map((h) => {
+                {filteredHistory.map((h) => {
                   const missed = h.connectedAt === null;
                   const target = historyNumber(h.peer);
                   return (
@@ -792,11 +945,34 @@ function Softphone() {
                   );
                 })}
               </ul>
+              )
             )}
           </Modal>
         )}
         {newC && <ContactModal onClose={() => setNewC(false)} onAdd={(c) => { saveContacts([...contacts, c]); setNewC(false); }} />}
-        {pinFor && <Modal title={pinFor === "aa" ? "PIN para desativar" : "PIN das configurações"} onClose={() => setPinFor(null)}><input autoFocus type="password" inputMode="numeric" maxLength={8} value={pin} onChange={(e) => { setPin(e.target.value.replace(/\D/g, "")); setPinErr(false); }} onKeyDown={(e) => e.key === "Enter" && submitPin()} aria-label="PIN" className="w-full rounded-xl border border-input bg-secondary px-3 py-3 text-center text-2xl tracking-[0.5em] text-foreground outline-none focus:border-primary" />{pinErr && <p className="text-center text-xs text-destructive">PIN incorreto</p>}<button onClick={submitPin} className="w-full rounded-xl bg-primary py-2.5 font-medium text-primary-foreground">Confirmar</button></Modal>}
+        {showCentralPin && <CentralPinModal onClose={() => setShowCentralPin(false)} />}
+        {pinFor && (
+          <Modal title={pinFor === "aa" ? "PIN para desativar AA" : "PIN das configurações"} onClose={() => setPinFor(null)}>
+            <input
+              autoFocus
+              disabled={pinLockMs > 0 || pinBusy}
+              type="password"
+              inputMode="numeric"
+              maxLength={8}
+              value={pin}
+              onChange={(e) => { setPin(e.target.value.replace(/\D/g, "")); setPinErrMsg(""); }}
+              onKeyDown={(e) => e.key === "Enter" && void submitPin()}
+              aria-label="PIN"
+              className="w-full rounded-xl border border-input bg-secondary px-3 py-3 text-center text-2xl tracking-[0.5em] text-foreground outline-none focus:border-primary disabled:opacity-40"
+            />
+            {pinLockMs > 0 ? (
+              <p className="text-center text-xs text-destructive tabular-nums">Bloqueado por {formatDuration(pinLockMs)} após {PIN_MAX_ATTEMPTS} tentativas incorretas.</p>
+            ) : pinErrMsg ? (
+              <p className="text-center text-xs text-destructive">{pinErrMsg}</p>
+            ) : null}
+            <button disabled={pinLockMs > 0 || pinBusy} onClick={() => void submitPin()} className="w-full rounded-xl bg-primary py-2.5 font-medium text-primary-foreground disabled:opacity-40">{pinBusy ? "Verificando…" : "Confirmar"}</button>
+          </Modal>
+        )}
         {askReason && (
           <Modal title="Motivo do DND" onClose={() => setAskReason(false)}>
             <div className="grid grid-cols-2 gap-2">
