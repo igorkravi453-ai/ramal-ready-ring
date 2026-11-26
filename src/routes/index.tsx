@@ -703,7 +703,7 @@ function Softphone() {
       <main className={`flex min-h-0 flex-1 justify-center ${native ? "" : "items-center p-4"}`}>
         <audio ref={audioRef} autoPlay />
         <div className={`flex w-full gap-3 ${native ? "h-full" : showPanel ? "max-w-[760px]" : "max-w-[290px]"}`}>
-          <div className={`relative flex w-full shrink-0 flex-col overflow-y-auto overflow-x-hidden bg-card bg-[radial-gradient(120%_50%_at_50%_0%,color-mix(in_oklch,var(--primary)_10%,transparent),transparent)] p-2.5 ${native ? "h-full" : "h-[min(600px,calc(100vh-2rem))] max-w-[290px] rounded-3xl border border-border/50 shadow-[var(--shadow-phone)]"}`}>
+          <div className={`phone-shell relative flex min-h-0 w-full shrink-0 flex-col overflow-hidden bg-card bg-[radial-gradient(120%_50%_at_50%_0%,color-mix(in_oklch,var(--primary)_10%,transparent),transparent)] p-2.5 ${native ? "h-full" : "h-[min(600px,calc(100dvh-2rem))] max-w-[290px] rounded-3xl border border-border/50 shadow-[var(--shadow-phone)]"}`}>
             <header className="flex shrink-0 items-center gap-1">
               <div className="min-w-0 flex-1">
                 <p className="truncate font-display text-sm font-semibold text-foreground">
@@ -788,15 +788,15 @@ function Softphone() {
                 className="h-7 w-full bg-transparent text-center font-display text-base tracking-wider text-foreground outline-none placeholder:text-[11px] placeholder:text-muted-foreground" />
             </div>
 
-            <div className="mt-1 grid min-h-[144px] flex-1 place-items-center grid-cols-3 grid-rows-4 gap-1 px-2">
+            <div className="phone-keypad mt-1 grid min-h-[124px] flex-1 place-items-center grid-cols-3 grid-rows-[repeat(4,minmax(0,1fr))] gap-1 px-2">
               {KEYS.map(([k, sub]) => (
-                <button key={k} onMouseDown={(e) => e.preventDefault()} onClick={() => press(k)} className="flex aspect-square h-full min-h-[32px] max-h-11 flex-col items-center justify-center rounded-full bg-secondary/70 text-foreground ring-1 ring-border/40 transition active:scale-90 active:bg-primary/20 hover:bg-accent">
+                <button key={k} onMouseDown={(e) => e.preventDefault()} onClick={() => press(k)} className="flex aspect-square h-full min-h-0 max-h-11 flex-col items-center justify-center rounded-full bg-secondary/70 text-foreground ring-1 ring-border/40 transition active:scale-90 active:bg-primary/20 hover:bg-accent">
                   <span className="font-display text-base leading-none">{k}</span>{sub && <span className="mt-0.5 text-[7px] leading-none tracking-widest text-muted-foreground [@media(max-height:530px)]:hidden">{sub}</span>}
                 </button>
               ))}
             </div>
 
-            <div className="mt-1 flex shrink-0 items-center justify-center gap-3">
+            <div className="phone-actions mt-1 flex shrink-0 items-center justify-center gap-3">
               <button aria-label="Mudo" onClick={toggleMute} disabled={callState !== "active"} className="rounded-full p-1.5 text-muted-foreground disabled:opacity-30 hover:bg-secondary">{muted ? <MicOff size={17} /> : <Mic size={17} />}</button>
               {callState === "ringing" && singleCallMode ? (
                 <>

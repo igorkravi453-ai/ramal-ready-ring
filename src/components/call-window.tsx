@@ -4,6 +4,7 @@ import { formatDuration, formatRelativeAge } from "@/lib/softphone";
 import type { LastContact } from "@/lib/cloud-extras";
 import { isNative, nEmit, nListen, setOnTop } from "@/lib/native-sip";
 import { TitleBar } from "@/components/softphone-ui";
+import { clampCallPosition, NATIVE_CALL_POSITION_KEY, WEB_CALL_POSITION_KEY, readCallPosition, saveCallPosition } from "@/lib/call-position";
 
 export type CallStatus = "ringing" | "calling" | "active" | "held";
 export type UiCall = { id: string; peer: string; state: CallStatus; startedAt?: number };
@@ -53,7 +54,7 @@ export function LastContactStrip({
     : info.operatorExt;
   const dur = info.durationSec > 0 ? ` · ${formatDuration(info.durationSec * 1000)}` : "";
   return (
-    <div className="mt-1 flex w-full shrink-0 items-center justify-between gap-1.5 rounded-lg border border-primary/25 bg-primary/10 px-2 py-1 text-[10px] text-foreground">
+    <div className="phone-last-contact mt-1 flex w-full shrink-0 items-center justify-between gap-1.5 rounded-lg border border-primary/25 bg-primary/10 px-2 py-1 text-[10px] text-foreground">
       <span className="flex min-w-0 items-center gap-1 truncate">
         <Clock size={10} className="shrink-0 text-primary" />
         <span className="truncate">
@@ -198,6 +199,16 @@ export function CallWindowView() {
     return () => off?.();
   }, []);
   useEffect(() => { setOnTop(st.onTop); }, [st.onTop]);
+  useEffect(() => {
+    if (!isNative()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/window").then(async ({ getCurrentWindow }) => {
+      const off = await getCurrentWindow().onMoved(({ payload }) => saveCallPosition(NATIVE_CALL_POSITION_KEY, payload));
+      if (disposed) off(); else unlisten = off;
+    });
+    return () => { disposed = true; unlisten?.(); };
+  }, []);
 
   const selected = st.calls.find((c) => c.id === st.selectedId) || st.calls[0];
   return (
@@ -221,23 +232,37 @@ export function WebFloatingCall({
   onDock: () => void;
 }) {
   const [pos, setPos] = useState({ x: 24, y: 24 });
+  const positionRef = useRef(pos);
+  const windowRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ dx: number; dy: number } | null>(null);
 
   useEffect(() => {
+    const applyPosition = (next: { x: number; y: number }) => {
+      const rect = windowRef.current?.getBoundingClientRect();
+      const clamped = clampCallPosition(next, { x: 8, y: 8, width: window.innerWidth - 16, height: window.innerHeight - 16 }, { width: rect?.width || 330, height: rect?.height || 235 });
+      positionRef.current = clamped;
+      setPos(clamped);
+    };
+    applyPosition(readCallPosition(WEB_CALL_POSITION_KEY) || positionRef.current);
     const onMove = (e: MouseEvent) => {
       if (!dragRef.current) return;
-      setPos({ x: Math.max(8, e.clientX - dragRef.current.dx), y: Math.max(8, e.clientY - dragRef.current.dy) });
+      applyPosition({ x: e.clientX - dragRef.current.dx, y: e.clientY - dragRef.current.dy });
     };
-    const onUp = () => { dragRef.current = null; };
+    const onUp = () => { if (dragRef.current) saveCallPosition(WEB_CALL_POSITION_KEY, positionRef.current); dragRef.current = null; };
+    const onResize = () => applyPosition(positionRef.current);
+    const observer = new ResizeObserver(onResize);
+    if (windowRef.current) observer.observe(windowRef.current);
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
-    return () => { window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
+    window.addEventListener("resize", onResize);
+    return () => { observer.disconnect(); window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); window.removeEventListener("resize", onResize); };
   }, []);
 
   return (
     <div
+      ref={windowRef}
       style={{ left: pos.x, top: pos.y }}
-      className="fixed z-40 w-[330px] overflow-hidden rounded-2xl border border-primary/40 bg-card shadow-2xl"
+      className="fixed z-40 w-[330px] max-w-[calc(100vw-16px)] overflow-hidden rounded-2xl border border-primary/40 bg-card shadow-2xl"
       role="dialog"
       aria-label="Janela flutuante de chamadas"
     >

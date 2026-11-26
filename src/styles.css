@@ -163,3 +163,21 @@
     font-family: var(--font-sans);
   }
 }
+
+/* Compact by the phone's own height, including the desktop title bar. */
+.phone-shell { container: phone / size; }
+@container phone (max-height: 480px) {
+  .phone-shell > header { min-height: 30px; }
+  .phone-shell > .mt-1\.5 { margin-top: 4px; }
+  .phone-keypad { min-height: 112px; gap: 3px; }
+  .phone-keypad button { max-height: 36px; }
+  .phone-keypad button span + span { display: none; }
+  .phone-actions button.h-10 { height: 32px; width: 32px; }
+  .phone-shell > button { padding-block: 4px; }
+  .phone-shell [aria-label="Linhas"] button { flex-direction: row; gap: 3px; padding-block: 2px; }
+  .phone-shell [aria-label="Linhas"] button > span:first-child { font-size: 0; line-height: 10px; }
+  .phone-shell [aria-label="Linhas"] button > span:last-child { font-size: 10px; }
+  .phone-shell input.h-7 { height: 24px; }
+  .phone-last-contact { padding-block: 1px; margin-top: 2px; }
+  .phone-last-contact button { padding-block: 0; }
+}

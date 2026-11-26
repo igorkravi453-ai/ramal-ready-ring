@@ -13,4 +13,7 @@
 - [x] Histórico das 50 últimas chamadas efetuadas, recebidas e perdidas, com rediscagem.
 - [x] Auditoria ao vivo via Lovable Cloud (HTTPS/Realtime) com motivo do DND, tempo sincronizado, status de AA e descoberta automática de estações (removidos `central/` e UDP 50610).
 - [x] Pacote v0.5.0: layout compacto sem teclado esmagado, Modo chamada única + janela flutuante independente, posições fixas com Organizar, offline definitivo na nuvem, identificação do operador ao iniciar plantão + renomear no painel, PIN centralizado com bloqueio 3 erros/5 min e alerta de AA desativado, aviso de último atendimento (Opção A) e lupa no histórico.
-- [ ] Validar no .exe com o Issabel real (bloqueado: rede interna do Igor).
+- [x] Corrigir rolagem e proporções durante chamadas no modo chamada única (preview 260×440 com DND, duas linhas e último atendimento).
+- [x] Corrigir oscilação de presença no instante de chegada do heartbeat (sem aumentar o prazo de desconexão).
+- [x] Salvar e restaurar posição da janela de chamadas no desktop e no preview (posição e limites verificados no preview; 49 testes aprovados).
+- [ ] Validar no .exe com o Issabel real e movimentação da janela nativa do Windows (bloqueado: Windows e rede interna do Igor indisponíveis neste ambiente).

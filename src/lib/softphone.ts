@@ -163,7 +163,9 @@ export type CloudPresence = {
 };
 
 export function freshCloud(item: CloudPresence | undefined, now: number): boolean {
-  return !!item && now - item.receivedAt >= 0 && now - item.receivedAt < CLOUD_TTL_MS;
+  // O relógio da tela atualiza a cada segundo; um evento pode chegar entre ticks.
+  // Uma idade negativa é um heartbeat recém-recebido, não uma desconexão.
+  return !!item && Math.max(0, now - item.receivedAt) < CLOUD_TTL_MS;
 }
 
 /**

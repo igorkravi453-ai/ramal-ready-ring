@@ -70,6 +70,15 @@ describe("auditoria ao vivo na nuvem", () => {
     expect(freshCloud(item, 1_000 + CLOUD_TTL_MS)).toBe(false);
   });
   it("saída do DND continua usando *79", () => expect(DND_OFF_CODE).toBe("*79"));
+  it("mantém o status anterior quando o heartbeat chega entre ticks da tela", () => {
+    for (const state of ["idle", "busy", "dnd"] as const) {
+      const updated = { ...item, state, receivedAt: 1_999 };
+      expect(freshCloud(updated, 1_000)).toBe(true);
+      expect(resolveStationPresence(updated, "offline", 1_000)).toBe(state);
+      expect(resolveStationPresence(updated, "offline", 2_000)).toBe(state);
+      expect(resolveStationPresence(updated, "idle", 1_999 + CLOUD_TTL_MS)).toBe("offline");
+    }
+  });
   it("converte linhas do RPC preservando motivo do DND, AA desligado e tempos sem depender do relógio local", () => {
     const map = cloudFromRpc([
       { ext: "2105", operator_name: "Supervisor", state: "dnd", dnd_reason: "Água", aa_enabled: false, active_calls: 0, age_ms: 2_000, state_age_ms: 15_000 },

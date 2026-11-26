@@ -1,4 +1,5 @@
 // Ponte para o motor SIP nativo (UDP 5060) do app desktop Tauri.
+import { clampCallPosition, NATIVE_CALL_POSITION_KEY, readCallPosition, saveCallPosition } from "@/lib/call-position";
 export const isNative = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 export async function nInvoke<T = void>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -46,13 +47,31 @@ export async function openCallWindow(onTop = true) {
   const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   const existing = await WebviewWindow.getByLabel("call");
   if (existing) { await existing.setFocus(); return; }
-  new WebviewWindow("call", { url: "/?view=call", title: "Chamadas", width: 340, height: 235, minWidth: 280, minHeight: 190, decorations: false, shadow: true, alwaysOnTop: onTop });
+  const saved = readCallPosition(NATIVE_CALL_POSITION_KEY);
+  const win = new WebviewWindow("call", { url: "/?view=call", title: "Chamadas", width: 340, height: 235, minWidth: 280, minHeight: 190, decorations: false, shadow: true, alwaysOnTop: onTop, visible: !saved });
+  if (saved) {
+    await win.once("tauri://created", async () => {
+      try {
+        const { availableMonitors, primaryMonitor, PhysicalPosition } = await import("@tauri-apps/api/window");
+        const monitors = await availableMonitors();
+        const monitor = monitors.find((m) => saved.x >= m.position.x && saved.x < m.position.x + m.size.width && saved.y >= m.position.y && saved.y < m.position.y + m.size.height) || await primaryMonitor() || monitors[0];
+        if (monitor) {
+          const position = clampCallPosition(saved, { ...monitor.workArea.position, ...monitor.workArea.size }, { width: 340 * monitor.scaleFactor, height: 235 * monitor.scaleFactor });
+          await win.setPosition(new PhysicalPosition(position.x, position.y));
+        }
+      } catch { /* Fall back to the OS-selected position if monitor lookup fails. */ }
+      finally { await win.show(); }
+    });
+  }
 }
 
 export async function closeCallWindow() {
   if (!isNative()) return;
   const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-  await (await WebviewWindow.getByLabel("call"))?.close();
+  const win = await WebviewWindow.getByLabel("call");
+  if (!win) return;
+  try { saveCallPosition(NATIVE_CALL_POSITION_KEY, await win.outerPosition()); } catch { /* Window may already be closed. */ }
+  await win.close();
 }
 
 /** Botões da barra de título própria (janela sem moldura do Windows). */
