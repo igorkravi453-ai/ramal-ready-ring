@@ -67,6 +67,10 @@
   --color-success: var(--success);
   --color-success-foreground: var(--success-foreground);
   --color-warning: var(--warning);
+  --color-away: var(--away);
+  --color-away-foreground: var(--away-foreground);
+  --color-desk: var(--desk);
+  --color-desk-foreground: var(--desk-foreground);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-primary: var(--sidebar-primary);
@@ -98,6 +102,10 @@
   --success: oklch(0.72 0.17 150);
   --success-foreground: oklch(0.16 0.015 250);
   --warning: oklch(0.8 0.15 80);
+  --away: oklch(0.74 0.17 55);
+  --away-foreground: oklch(0.16 0.015 250);
+  --desk: oklch(0.68 0.15 245);
+  --desk-foreground: oklch(0.98 0 0);
   --border: oklch(0.3 0.018 250);
   --input: oklch(0.3 0.018 250);
   --ring: oklch(0.78 0.14 190);
@@ -134,6 +142,10 @@
   --accent-foreground: oklch(0.984 0.003 247.858);
   --destructive: oklch(0.704 0.191 22.216);
   --destructive-foreground: oklch(0.984 0.003 247.858);
+  --away: oklch(0.74 0.17 55);
+  --away-foreground: oklch(0.16 0.015 250);
+  --desk: oklch(0.68 0.15 245);
+  --desk-foreground: oklch(0.98 0 0);
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.551 0.027 264.364);
@@ -169,6 +181,7 @@
 @container phone (max-height: 480px) {
   .phone-shell > header { min-height: 30px; }
   .phone-shell > .mt-1\.5 { margin-top: 4px; }
+  .phone-room-bar { padding-block: 1px; margin-top: 2px; font-size: 9px; }
   .phone-keypad { min-height: 112px; gap: 3px; }
   .phone-keypad button { max-height: 36px; }
   .phone-keypad button span + span { display: none; }

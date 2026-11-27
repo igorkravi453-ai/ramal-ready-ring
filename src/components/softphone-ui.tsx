@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
-import { Plus, Trash2, X, Minus, Square, MessageSquare, ArrowUpDown, ChevronLeft, ChevronRight, Pencil, KeyRound, AlertTriangle, Check } from "lucide-react";
-import { formatDuration, freshCloud, mergeContactsWithCloud, moveStation, orderContacts, reorderStation, resolveStationPresence, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
+import { Plus, Trash2, X, Minus, Square, MessageSquare, MessageSquareOff, Megaphone, ArrowUpDown, ChevronLeft, ChevronRight, Pencil, KeyRound, AlertTriangle, Check } from "lucide-react";
+import { callDurationAlert, formatDuration, freshCloud, isPhysicalDndReason, mergeContactsWithCloud, moveStation, orderContacts, reorderStation, resolveStationPresence, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
 import { useCloudPresenceMonitor } from "@/lib/cloud-presence";
 import { useSupervisorAlerts } from "@/lib/cloud-extras";
 import { useSupervisorInteractions } from "@/lib/interactions";
+import { setOperatorMessagingEnabled, useTeamNotices, useTeamSettings } from "@/lib/team-board";
 import { InteractionModal } from "@/components/interaction-ui";
+import { NoticeBoardModal } from "@/components/operator-panel";
 import { CentralPinModal } from "@/components/pin-modal";
 import { isNative, nEmit, nListen, setOnTop, winAction } from "@/lib/native-sip";
 
@@ -18,6 +20,7 @@ export type MonitorState = {
   dndReasons: Record<string, string>;
   aa?: Record<string, boolean>;
   activeCalls?: Record<string, number>;
+  callsAnswered?: Record<string, number>;
   stationOrder?: string[];
   stationAliases?: Record<string, string>;
   cloudLive?: boolean;
@@ -54,8 +57,8 @@ export function presenceCounts(contacts: Contact[], pres: Record<string, Presenc
 
 function initials(n: string) { return n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?"; }
 
-export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, activeCalls = {}, stationOrder = [], stationAliases = {}, cloudLive = false, senderExt = "", senderName = "Supervisão", now, semaforo, onCall, onAdd, onRemove, onOrderChange, onRename, registered, fill }: {
-  contacts: Contact[]; pres: Record<string, Presence>; presSince: Record<string, number>; dndReasons?: Record<string, string>; aa?: Record<string, boolean>; activeCalls?: Record<string, number>; stationOrder?: string[]; stationAliases?: Record<string, string>; cloudLive?: boolean; senderExt?: string; senderName?: string; now: number; semaforo: Semaforo;
+export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, activeCalls = {}, callsAnswered = {}, stationOrder = [], stationAliases = {}, cloudLive = false, senderExt = "", senderName = "Supervisão", now, semaforo, onCall, onAdd, onRemove, onOrderChange, onRename, registered, fill }: {
+  contacts: Contact[]; pres: Record<string, Presence>; presSince: Record<string, number>; dndReasons?: Record<string, string>; aa?: Record<string, boolean>; activeCalls?: Record<string, number>; callsAnswered?: Record<string, number>; stationOrder?: string[]; stationAliases?: Record<string, string>; cloudLive?: boolean; senderExt?: string; senderName?: string; now: number; semaforo: Semaforo;
   onCall: (ext: string) => void; onAdd: () => void; onRemove: (id: string) => void; onOrderChange?: (order: string[]) => void; onRename?: (ext: string, alias: string) => void; registered: boolean; fill?: boolean;
 }) {
   const [filter, setFilter] = useState<"all" | "alert">("all");
@@ -65,17 +68,34 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
   const [editingExt, setEditingExt] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
   const [showPinModal, setShowPinModal] = useState(false);
+  const [showNoticeModal, setShowNoticeModal] = useState(false);
+  const [msgToggleBusy, setMsgToggleBusy] = useState(false);
   const latestInteractions = useSupervisorInteractions(true);
   const supAlerts = useSupervisorAlerts(true);
+  const teamNotices = useTeamNotices(true);
+  const { messagingEnabled } = useTeamSettings(true);
   const counts = presenceCounts(contacts, pres);
   const p = (c: Contact): Presence => c.blf ? pres[c.ext] || "unknown" : "unknown";
   const ordered = orderContacts(contacts, stationOrder);
   const visibleExts = ordered.map((c) => c.ext);
-  const list = ordered.filter((c) => filter === "all" || ["dnd", "busy", "ringing"].includes(p(c)) || aa[c.ext] === false);
+  const list = ordered.filter((c) => {
+    if (filter === "all") return true;
+    const st = p(c);
+    const since = presSince[c.ext];
+    const isLong = st === "busy" && !!since && callDurationAlert(now - since) !== "normal";
+    return ["dnd", "busy", "ringing"].includes(st) || aa[c.ext] === false || isLong;
+  });
   const inCall = counts.busy + counts.ringing;
   const light = trafficLight(counts.busy, semaforo.green, semaforo.yellow);
   const lightCls = { green: "bg-success", yellow: "bg-warning", red: "bg-destructive animate-pulse" }[light];
   const ticker: [Presence, number, string][] = [["idle", counts.idle, "Livre"], ["busy", inCall, "Ocupado"], ["dnd", counts.dnd, "DND"], ["offline", counts.offline, "Offline"]];
+
+  async function toggleOperatorMessaging() {
+    if (msgToggleBusy) return;
+    setMsgToggleBusy(true);
+    await setOperatorMessagingEnabled(!messagingEnabled);
+    setMsgToggleBusy(false);
+  }
 
   function startEdit(c: Contact, currentLabel: string) {
     if (organizing || !onRename) return;
@@ -90,11 +110,30 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
   const card = (c: Contact) => {
     const st = p(c);
     const displayName = (stationAliases[c.ext] || c.name || c.ext).trim();
-    const tone = st === "idle" ? "text-success" : st === "dnd" ? "text-destructive" : st === "busy" ? "text-primary" : st === "ringing" ? "text-warning" : "text-muted-foreground";
+    const dndReason = dndReasons[c.ext] || "";
+    const awayDnd = st === "dnd" && isPhysicalDndReason(dndReason);
     const since = presSince[c.ext];
+    const longCall = st === "busy" && since ? callDurationAlert(now - since) : "normal";
+    const tone = st === "idle"
+      ? "text-success"
+      : st === "dnd"
+        ? (awayDnd ? "text-away" : "text-desk")
+        : st === "busy"
+          ? (longCall === "critical" ? "text-destructive font-semibold" : longCall === "warn" ? "text-warning font-semibold" : "text-primary")
+          : st === "ringing"
+            ? "text-warning"
+            : "text-muted-foreground";
+    const statusDot = st === "dnd"
+      ? (awayDnd ? "bg-away" : "bg-desk")
+      : st === "busy" && longCall === "critical"
+        ? "bg-destructive animate-pulse"
+        : st === "busy" && longCall === "warn"
+          ? "bg-warning"
+          : PRES[st].dot;
     const callCount = activeCalls[c.ext] || 0;
+    const answered = callsAnswered[c.ext] || 0;
     const statusLine = st === "dnd"
-      ? `DND${dndReasons[c.ext] ? ` · ${dndReasons[c.ext]}` : ""}${since ? ` há ${formatDuration(now - since)}` : ""}`
+      ? `DND${dndReason ? ` · ${dndReason}` : ""}${callCount > 0 ? " · Em ligação" : ""}${since ? ` há ${formatDuration(now - since)}` : ""}`
       : st === "busy"
         ? `Em ligação${callCount > 1 ? ` (${callCount})` : ""}${since ? ` · ${formatDuration(now - since)}` : ""}`
         : c.blf ? PRES[st].label : "Sem presença";
@@ -103,9 +142,15 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
     const idx = visibleExts.indexOf(c.ext);
     const isEditing = editingExt === c.ext;
     const cardTone = st === "dnd"
-      ? (since && now - since > 15 * 60_000 ? "border-destructive bg-destructive/15 animate-pulse" : "border-destructive/80 bg-destructive/10")
+      ? (awayDnd
+          ? (since && now - since > 15 * 60_000 ? "border-away bg-away/20 animate-pulse" : "border-away/80 bg-away/15")
+          : "border-desk/80 bg-desk/10")
       : st === "busy"
-        ? "border-primary/60 bg-primary/10"
+        ? (longCall === "critical"
+            ? "border-destructive bg-destructive/15 animate-pulse"
+            : longCall === "warn"
+              ? "border-warning bg-warning/15"
+              : "border-primary/60 bg-primary/10")
         : st === "ringing"
           ? "border-warning/80 bg-warning/10"
           : aa[c.ext] === false && st !== "offline"
@@ -149,11 +194,19 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
             <span className="min-w-0 flex-1">
               <span className="flex items-center gap-1 text-[11px] font-medium text-foreground">
                 <span className="min-w-0 truncate">{displayName} <span className="text-muted-foreground">({c.ext})</span></span>
+                {longCall !== "normal" && (
+                  <span className={`shrink-0 rounded px-1 text-[8px] font-bold ${longCall === "critical" ? "bg-destructive text-destructive-foreground" : "bg-warning/25 text-warning"}`}>
+                    {longCall === "critical" ? "8m+" : "5m+"}
+                  </span>
+                )}
+                {answered > 0 && st !== "offline" && (
+                  <span title={`${answered} atendimentos no plantão`} className="shrink-0 rounded bg-secondary px-1 text-[8px] font-semibold tabular-nums text-muted-foreground">{answered}</span>
+                )}
                 {c.ext in aa && st !== "offline" && (
                   <span title={aa[c.ext] ? "Atendimento automático ligado" : "Atendimento automático desligado"} className={`shrink-0 rounded px-1 text-[8px] font-semibold ${aa[c.ext] ? "bg-success/15 text-success" : "bg-warning/20 text-warning"}`}>{aa[c.ext] ? "AA" : "AA OFF"}</span>
                 )}
               </span>
-              <span className={`flex items-center gap-1 text-[10px] ${tone}`}><span className={`h-1.5 w-1.5 shrink-0 rounded-full ${PRES[st].dot}`} /><span className="truncate tabular-nums">{statusLine}</span></span>
+              <span className={`flex items-center gap-1 text-[10px] ${tone}`}><span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDot}`} /><span className="truncate tabular-nums">{statusLine}</span></span>
             </span>
           </button>
         )}
@@ -201,9 +254,27 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
               <ArrowUpDown size={11} />{organizing ? "Concluir" : "Organizar"}
             </button>
           )}
+          <button onClick={() => setShowNoticeModal(true)} aria-label="Mural de recados" title="Publicar avisos no mural e alertas por condomínio" className={`relative flex items-center gap-0.5 rounded-md px-1.5 py-1 font-medium ${teamNotices.length > 0 ? "bg-warning/15 text-warning" : "text-muted-foreground hover:bg-secondary hover:text-foreground"}`}>
+            <Megaphone size={11} />Mural{teamNotices.length > 0 ? ` (${teamNotices.length})` : ""}
+          </button>
           <button onClick={() => setShowPinModal(true)} aria-label="Alterar PIN da equipe" title="Alterar PIN central de todas as estações" className="flex items-center gap-0.5 rounded-md px-1.5 py-1 text-muted-foreground hover:bg-secondary hover:text-foreground"><KeyRound size={11} />PIN</button>
           <button onClick={onAdd} aria-label="Adicionar contato" className="flex items-center gap-0.5 rounded-md px-1.5 py-1 text-primary hover:bg-primary/10"><Plus size={12} />Contato</button>
         </div>
+      </div>
+      <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-border bg-secondary/30 px-2.5 py-1 text-[10px]">
+        <span className="flex items-center gap-1.5 text-muted-foreground">
+          {messagingEnabled ? <MessageSquare size={11} className="text-primary" /> : <MessageSquareOff size={11} className="text-destructive" />}
+          Recados entre operadores
+        </span>
+        <button
+          type="button"
+          disabled={msgToggleBusy}
+          onClick={() => void toggleOperatorMessaging()}
+          aria-label="Alternar recados entre operadores"
+          className={`rounded-md px-2 py-0.5 text-[10px] font-semibold transition disabled:opacity-40 ${messagingEnabled ? "bg-success/15 text-success hover:bg-success/25" : "bg-destructive/15 text-destructive hover:bg-destructive/25"}`}
+        >
+          {messagingEnabled ? "Liberado" : "Bloqueado"}
+        </button>
       </div>
       {supAlerts.alerts.length > 0 && (
         <div className="mt-2 space-y-1">
@@ -240,6 +311,7 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
         {list.length > 0 && <ul className="grid grid-cols-[repeat(auto-fill,minmax(175px,1fr))] gap-1.5">{list.map(card)}</ul>}
       </div>
       {showPinModal && <CentralPinModal onClose={() => setShowPinModal(false)} />}
+      {showNoticeModal && <NoticeBoardModal notices={teamNotices} authorName={senderName} now={now} onClose={() => setShowNoticeModal(false)} />}
       {interactTarget && (
         <InteractionModal
           contact={interactTarget}
@@ -301,6 +373,7 @@ export function MonitorView() {
     const dndReasons: Record<string, string> = {};
     const aa: Record<string, boolean> = {};
     const activeCalls: Record<string, number> = {};
+    const callsAnswered: Record<string, number> = {};
     for (const item of Object.values(cloud.items)) {
       const online = freshCloud(item, now);
       pres[item.ext] = resolveStationPresence(item, undefined, now);
@@ -308,6 +381,7 @@ export function MonitorView() {
       if (online && item.state === "dnd" && item.reason) dndReasons[item.ext] = item.reason;
       if (online) aa[item.ext] = item.aa;
       if (online && item.activeCalls > 0) activeCalls[item.ext] = item.activeCalls;
+      if (online && item.callsAnswered > 0) callsAnswered[item.ext] = item.callsAnswered;
     }
     const saveWeb = (list: Contact[]) => { setWebContacts(list); localStorage.setItem("contacts", JSON.stringify(list)); };
     const saveOrder = (next: string[]) => { setWebOrder(next); localStorage.setItem("stationOrder", JSON.stringify(next)); };
@@ -319,7 +393,7 @@ export function MonitorView() {
     };
     return (
       <div className="flex h-screen flex-col overflow-hidden bg-background">
-        <OpsPanel fill contacts={mergedContacts} pres={pres} presSince={presSince} dndReasons={dndReasons} aa={aa} activeCalls={activeCalls} stationOrder={webOrder} stationAliases={webAliases} cloudLive={cloud.live} now={now} semaforo={DEFAULT_SEMAFORO} registered={false}
+        <OpsPanel fill contacts={mergedContacts} pres={pres} presSince={presSince} dndReasons={dndReasons} aa={aa} activeCalls={activeCalls} callsAnswered={callsAnswered} stationOrder={webOrder} stationAliases={webAliases} cloudLive={cloud.live} now={now} semaforo={DEFAULT_SEMAFORO} registered={false}
           onCall={() => {}} onAdd={() => setAdding(true)} onRemove={(id) => saveWeb(webContacts.filter((c) => c.id !== id))} onOrderChange={saveOrder} onRename={saveAlias} />
         {adding && <ContactModal onClose={() => setAdding(false)} onAdd={(c) => { saveWeb([...webContacts, c]); setAdding(false); }} />}
       </div>
@@ -330,7 +404,7 @@ export function MonitorView() {
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-background">
       <TitleBar title="Monitoramento de operadores" />
-      <OpsPanel fill contacts={contacts} pres={st?.pres || {}} presSince={st?.presSince || {}} dndReasons={st?.dndReasons || {}} aa={st?.aa || {}} activeCalls={st?.activeCalls || {}} stationOrder={st?.stationOrder || []} stationAliases={st?.stationAliases || {}} cloudLive={!!st?.cloudLive} senderExt={st?.senderExt || ""} senderName={st?.senderName || "Supervisão"} now={now} semaforo={st?.semaforo || DEFAULT_SEMAFORO} registered={!!st?.registered}
+      <OpsPanel fill contacts={contacts} pres={st?.pres || {}} presSince={st?.presSince || {}} dndReasons={st?.dndReasons || {}} aa={st?.aa || {}} activeCalls={st?.activeCalls || {}} callsAnswered={st?.callsAnswered || {}} stationOrder={st?.stationOrder || []} stationAliases={st?.stationAliases || {}} cloudLive={!!st?.cloudLive} senderExt={st?.senderExt || ""} senderName={st?.senderName || "Supervisão"} now={now} semaforo={st?.semaforo || DEFAULT_SEMAFORO} registered={!!st?.registered}
         onCall={(ext) => nEmit("monitor-dial", ext)} onAdd={() => setAdding(true)} onRemove={(id) => nEmit("monitor-contacts", contacts.filter((c) => !c.auto && c.id !== id))} onOrderChange={(ord) => nEmit("monitor-order", ord)} onRename={(ext, alias) => nEmit("monitor-rename", { ext, alias })} />
       {adding && <ContactModal onClose={() => setAdding(false)} onAdd={(c) => { nEmit("monitor-contacts", [...contacts.filter((x) => !x.auto), c]); setAdding(false); }} />}
     </div>

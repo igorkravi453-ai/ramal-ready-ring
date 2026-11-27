@@ -421,6 +421,11 @@ impl Engine {
                     if !svc { (self.emit)("sip-call", json!({"id": req.call_id, "state": "ended", "peer": peer, "reason": code})); }
                 }
             }
+            "REFER" => {
+                if !(200..300).contains(&code) {
+                    (self.emit)("sip-transfer", json!({"id": req.call_id, "ok": false, "reason": format!("Transferência recusada ({code})")}));
+                }
+            }
             _ => {}
         }
     }
@@ -456,7 +461,7 @@ impl Engine {
         }
         s += &format!("Call-ID: {}\r\nCSeq: {}\r\n", req.call_id(), req.h("cseq").unwrap_or(""));
         if req.method() == "INVITE" { s += &format!("Contact: <sip:{}@{};transport=udp>\r\n", self.user(), self.local()); }
-        s += "User-Agent: Softphone Issabel\r\nAllow: INVITE, ACK, CANCEL, BYE, OPTIONS, NOTIFY, INFO\r\n";
+        s += "User-Agent: Softphone Issabel\r\nAllow: INVITE, ACK, CANCEL, BYE, OPTIONS, NOTIFY, INFO, REFER\r\n";
         match body {
             Some(b) => s += &format!("Content-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{b}", b.len()),
             None => s += "Content-Length: 0\r\n\r\n",
@@ -478,6 +483,11 @@ impl Engine {
                         (self.emit)("sip-presence", json!({"ext": ext, "state": "offline"}));
                     }
                     if !m.body.trim().is_empty() { (self.emit)("sip-presence", json!({"ext": ext, "body": m.body})); }
+                } else if i.calls.contains_key(&cid) && m.body.contains("200 OK") {
+                    // NOTIFY sipfrag 200 OK de uma transferência REFER concluída: encerra o diálogo local.
+                    drop(i);
+                    self.hangup(Some(&cid));
+                    return;
                 }
             }
             "INVITE" => {
@@ -578,8 +588,9 @@ impl Engine {
     pub fn call(&self, target: &str, service: bool) -> Result<String, String> {
         let mut i = self.inner.lock().unwrap();
         if !i.registered { return Err("Ramal não registrado".into()); }
-        if i.calls.len() >= 4 { return Err("Limite de 4 chamadas atingido".into()); }
-        if service && i.calls.values().any(|c| !c.service) { return Err("Não é possível usar códigos durante uma chamada".into()); }
+        if !service && i.calls.values().filter(|c| !c.service).count() >= 4 {
+            return Err("Limite de 4 chamadas atingido".into());
+        }
         if !service {
             if let Some(active) = i.active_call.clone() {
                 if i.calls.get(&active).map(|c| c.established).unwrap_or(false) {
@@ -686,6 +697,50 @@ impl Engine {
     pub fn dtmf(&self, d: char) {
         let i = self.inner.lock().unwrap();
         if let Some(m) = i.active_call.as_ref().and_then(|id| i.calls.get(id)).and_then(|c| c.media.as_ref()) { m.dtmf(d); }
+    }
+
+    /// Transfere uma chamada estabelecida via SIP REFER (direta ou com consulta via Replaces RFC 3891).
+    pub fn transfer(&self, call_id: &str, target: &str, replace_call_id: Option<&str>) -> Result<(), String> {
+        let mut i = self.inner.lock().unwrap();
+        if !i.registered { return Err("Ramal não registrado".into()); }
+        let refer_to = if let Some(rep_id) = replace_call_id {
+            let rep = i.calls.get(rep_id).ok_or("Segunda linha não encontrada")?;
+            let r_tag = rep.remote_tag.as_deref().ok_or("A segunda linha ainda não foi atendida")?;
+            let raw_replaces = format!("{};to-tag={};from-tag={}", rep.call_id, r_tag, rep.local_tag);
+            let enc = raw_replaces
+                .replace('%', "%25")
+                .replace('@', "%40")
+                .replace(';', "%3B")
+                .replace('=', "%3D");
+            format!("<{}?Replaces={enc}>", rep.remote_uri)
+        } else {
+            let clean = target.trim();
+            if clean.is_empty() { return Err("Informe o ramal de destino".into()); }
+            format!("<sip:{clean}@{}>", self.domain)
+        };
+        let c = i.calls.get_mut(call_id).ok_or("Chamada não encontrada")?;
+        if !c.established { return Err("A chamada ainda não foi atendida".into()); }
+        c.cseq += 1;
+        let r = OutReq {
+            method: "REFER".into(),
+            ruri: c.target.clone(),
+            from: Some(c.local_uri.clone()),
+            to: c.remote_uri.clone(),
+            to_tag: c.remote_tag.clone(),
+            call_id: c.call_id.clone(),
+            from_tag: c.local_tag.clone(),
+            cseq: c.cseq,
+            branch: Self::new_branch(),
+            extra: vec![
+                format!("Refer-To: {refer_to}"),
+                format!("Referred-By: <{}>", self.aor()),
+            ],
+            body: String::new(),
+            ctype: String::new(),
+            tries: 0,
+        };
+        self.send_req(&mut i, r);
+        Ok(())
     }
 
     /// Disca um código de serviço (*78/*79) sem mostrar chamada na tela e desliga após alguns segundos.
@@ -832,5 +887,39 @@ mod tests {
         let i = e.inner.lock().unwrap();
         assert!(!i.calls[&first].held);
         assert_eq!(i.active_call.as_deref(), Some(first.as_str()));
+    }
+
+    #[test]
+    fn service_code_dnd_works_during_active_call_without_holding_it() {
+        let e = test_engine();
+        let active = e.call("180402", false).unwrap();
+        establish_outgoing(&e, &active);
+        let svc = e.call("*78", true).unwrap();
+        let i = e.inner.lock().unwrap();
+        assert!(!i.calls[&active].held);
+        assert_eq!(i.active_call.as_deref(), Some(active.as_str()));
+        assert!(i.calls[&svc].service);
+    }
+
+    #[test]
+    fn blind_and_attended_transfer_build_valid_refer_headers() {
+        let e = test_engine();
+        let first = e.call("180402", false).unwrap();
+        establish_outgoing(&e, &first);
+        e.transfer(&first, "2102", None).unwrap();
+        {
+            let i = e.inner.lock().unwrap();
+            let req = i.pending.get(&format!("{first} REFER")).unwrap();
+            assert!(req.extra.iter().any(|h| h == "Refer-To: <sip:2102@192.168.1.1>"));
+        }
+        let second = e.call("2105", false).unwrap();
+        establish_outgoing(&e, &second);
+        e.transfer(&first, "2105", Some(&second)).unwrap();
+        let i = e.inner.lock().unwrap();
+        let req = i.pending.get(&format!("{first} REFER")).unwrap();
+        let rt = req.extra.iter().find(|h| h.starts_with("Refer-To:")).unwrap();
+        assert!(rt.contains("?Replaces="));
+        assert!(rt.contains("%3Bto-tag%3D"));
+        assert!(rt.contains("%3Bfrom-tag%3D"));
     }
 }

@@ -78,6 +78,7 @@ export type Database = {
         Row: {
           aa_enabled: boolean
           active_calls: number
+          calls_answered: number
           dnd_reason: string
           ext: string
           operator_name: string
@@ -88,6 +89,7 @@ export type Database = {
         Insert: {
           aa_enabled?: boolean
           active_calls?: number
+          calls_answered?: number
           dnd_reason?: string
           ext: string
           operator_name?: string
@@ -98,6 +100,7 @@ export type Database = {
         Update: {
           aa_enabled?: boolean
           active_calls?: number
+          calls_answered?: number
           dnd_reason?: string
           ext?: string
           operator_name?: string
@@ -134,6 +137,36 @@ export type Database = {
         }
         Relationships: []
       }
+      team_notices: {
+        Row: {
+          active: boolean
+          author_name: string
+          condo_id: string
+          created_at: string
+          expires_at: string | null
+          id: string
+          message: string
+        }
+        Insert: {
+          active?: boolean
+          author_name?: string
+          condo_id?: string
+          created_at?: string
+          expires_at?: string | null
+          id?: string
+          message: string
+        }
+        Update: {
+          active?: boolean
+          author_name?: string
+          condo_id?: string
+          created_at?: string
+          expires_at?: string | null
+          id?: string
+          message?: string
+        }
+        Relationships: []
+      }
       team_security: {
         Row: {
           id: number
@@ -151,6 +184,24 @@ export type Database = {
           id?: number
           pin_hash?: string
           pin_version?: number
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      team_settings: {
+        Row: {
+          id: number
+          operator_messaging_enabled: boolean
+          updated_at: string
+        }
+        Insert: {
+          id?: number
+          operator_messaging_enabled?: boolean
+          updated_at?: string
+        }
+        Update: {
+          id?: number
+          operator_messaging_enabled?: boolean
           updated_at?: string
         }
         Relationships: []
@@ -182,6 +233,22 @@ export type Database = {
           aa_enabled: boolean
           active_calls: number
           age_ms: number
+          dnd_reason: string
+          ext: string
+          operator_name: string
+          state: string
+          state_age_ms: number
+          state_since: string
+          updated_at: string
+        }[]
+      }
+      list_operator_presence_v2: {
+        Args: never
+        Returns: {
+          aa_enabled: boolean
+          active_calls: number
+          age_ms: number
+          calls_answered: number
           dnd_reason: string
           ext: string
           operator_name: string

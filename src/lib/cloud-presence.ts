@@ -9,6 +9,7 @@ export type PublishPayload = {
   reason: string;
   aa: boolean;
   activeCalls: number;
+  callsAnswered: number;
 };
 
 export async function publishOperatorPresence(p: PublishPayload): Promise<boolean> {
@@ -21,7 +22,8 @@ export async function publishOperatorPresence(p: PublishPayload): Promise<boolea
       state: p.state,
       dnd_reason: p.state === "dnd" ? p.reason.trim().slice(0, 40) : "",
       aa_enabled: p.aa,
-      active_calls: p.state === "busy" ? Math.min(10, Math.max(0, p.activeCalls)) : 0,
+      active_calls: p.state === "busy" || p.state === "dnd" ? Math.min(10, Math.max(0, p.activeCalls)) : 0,
+      calls_answered: p.state === "offline" ? 0 : Math.min(10000, Math.max(0, Math.round(p.callsAnswered))),
     },
     { onConflict: "ext" },
   );
@@ -54,7 +56,7 @@ export function useCloudPresencePublisher(payload: PublishPayload | null, offDut
       cancelled = true;
       clearInterval(timer);
     };
-  }, [payload?.ext, payload?.name, payload?.state, payload?.reason, payload?.aa, payload?.activeCalls, offDuty]);
+  }, [payload?.ext, payload?.name, payload?.state, payload?.reason, payload?.aa, payload?.activeCalls, payload?.callsAnswered, offDuty]);
 
   return cloudOk;
 }
@@ -74,7 +76,7 @@ export function useCloudPresenceMonitor(enabled: boolean) {
 
     const syncAll = async () => {
       try {
-        const { data, error } = await supabase.rpc("list_operator_presence");
+        const { data, error } = await supabase.rpc("list_operator_presence_v2");
         if (!active || error) return;
         setItems(cloudFromRpc(data, Date.now()));
       } catch {

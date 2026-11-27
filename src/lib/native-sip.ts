@@ -26,6 +26,15 @@ export async function setOnTop(on: boolean) {
   await getCurrentWindow().setAlwaysOnTop(on).catch(() => {});
 }
 
+/** Faz o ícone do Softphone piscar na barra de tarefas do Windows ao receber chamada ou alerta. */
+export async function flashWindow(on: boolean) {
+  if (!isNative()) return;
+  try {
+    const { getCurrentWindow, UserAttentionType } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().requestUserAttention(on ? UserAttentionType.Informational : null);
+  } catch { /* Ignora se o ambiente não suportar requestUserAttention. */ }
+}
+
 /** Abre (ou traz para frente) a janela separada de monitoramento de operadores. */
 export async function openMonitor(onTop: boolean) {
   if (!isNative()) return;

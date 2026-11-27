@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Clock, Mic, MicOff, Pause, Phone, PhoneOff, Play, Plus, X } from "lucide-react";
+import { BellRing, Clock, Mic, MicOff, Pause, Phone, PhoneForwarded, PhoneOff, Play, Plus, X } from "lucide-react";
 import { formatDuration, formatRelativeAge } from "@/lib/softphone";
 import type { LastContact } from "@/lib/cloud-extras";
 import { isNative, nEmit, nListen, setOnTop } from "@/lib/native-sip";
 import { TitleBar } from "@/components/softphone-ui";
+import { TransferModal } from "@/components/transfer-popover";
 import { clampCallPosition, NATIVE_CALL_POSITION_KEY, WEB_CALL_POSITION_KEY, readCallPosition, saveCallPosition } from "@/lib/call-position";
 
 export type CallStatus = "ringing" | "calling" | "active" | "held";
@@ -22,6 +23,8 @@ export type CallWindowState = {
   registered: boolean;
   ownExt: string;
   lastContact: LastContact | null;
+  condoNotice?: { id: string; condoId: string; message: string } | null;
+  colleagues?: { ext: string; name: string }[];
   onTop: boolean;
 };
 
@@ -31,7 +34,8 @@ export type CallWindowAction =
   | { type: "hold"; id?: string }
   | { type: "resume"; id: string }
   | { type: "mute" }
-  | { type: "dial"; target: string };
+  | { type: "dial"; target: string }
+  | { type: "transfer"; id: string; target: string; replaceId?: string };
 
 /** Faixa discreta informando quem falou por último com o número/apartamento atual. */
 export function LastContactStrip({
@@ -85,6 +89,7 @@ function FloatingCallBody({
 }) {
   const [newDial, setNewDial] = useState(false);
   const [target, setTarget] = useState("");
+  const [showTransfer, setShowTransfer] = useState(false);
   const selected = state.calls.find((c) => c.id === state.selectedId) || state.calls[0] || null;
   const callState = selected?.state || null;
 
@@ -98,6 +103,14 @@ function FloatingCallBody({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2 p-2.5">
+      {state.condoNotice && (
+        <div role="alert" className="flex items-start gap-1.5 rounded-lg border border-warning bg-warning/20 px-2.5 py-1.5 text-[11px] text-warning">
+          <BellRing size={13} className="mt-0.5 shrink-0" />
+          <span className="min-w-0 flex-1 leading-tight">
+            <b>Cond. {state.condoNotice.condoId}:</b> <span className="text-foreground">{state.condoNotice.message}</span>
+          </span>
+        </div>
+      )}
       <div className="flex gap-1 rounded-xl bg-background/60 p-1" aria-label="Linhas ativas">
         {state.calls.map((c, n) => (
           <button
@@ -159,6 +172,11 @@ function FloatingCallBody({
                 <Play size={12} /> Retomar
               </button>
             )}
+            {(callState === "active" || callState === "held") && (
+              <button aria-label="Transferir" title="Transferir chamada" onClick={() => setShowTransfer(true)} className="rounded-full bg-primary/15 p-2 text-primary hover:bg-primary/25">
+                <PhoneForwarded size={14} />
+              </button>
+            )}
             {callState === "ringing" ? (
               <>
                 <button aria-label="Atender" onClick={() => onAction({ type: "answer", id: selected.id })} className="flex h-8 w-8 items-center justify-center rounded-full bg-success text-success-foreground"><Phone size={15} /></button>
@@ -180,6 +198,15 @@ function FloatingCallBody({
         canCall={state.registered && state.calls.length < 4}
         onCallColleague={(ext) => onAction({ type: "dial", target: ext })}
       />
+      {showTransfer && selected && (
+        <TransferModal
+          calls={state.calls}
+          selectedId={selected.id}
+          {...(state.colleagues ? { colleagues: state.colleagues } : {})}
+          onTransfer={(id, t, replaceId) => onAction({ type: "transfer", id, target: t, ...(replaceId ? { replaceId } : {}) })}
+          onClose={() => setShowTransfer(false)}
+        />
+      )}
     </div>
   );
 }

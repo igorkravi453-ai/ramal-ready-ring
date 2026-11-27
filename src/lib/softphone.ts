@@ -5,6 +5,39 @@ export const DND_OFF_CODE = "*79";
 /** Liberação de emergência das portas (faciais cadastrados). */
 export const EMERGENCY_CODE = "*2";
 export const DND_REASONS = ["Atendimento", "Água", "Alimentação", "Banheiro", "Descanso"] as const;
+/** Saídas físicas da sala contam para a regra de 1 operador fora por vez (destaque laranja). */
+export const PHYSICAL_DND_REASONS = ["Banheiro", "Água", "Alimentação"] as const;
+export function isPhysicalDndReason(reason: string): boolean {
+  const clean = reason.trim().toLowerCase();
+  return PHYSICAL_DND_REASONS.some((r) => r.toLowerCase() === clean);
+}
+/** Limites de alerta visual para ligações longas no painel da gerência. */
+export const LONG_CALL_WARN_MS = 5 * 60_000;
+export const LONG_CALL_CRIT_MS = 8 * 60_000;
+export type CallAlertLevel = "normal" | "warn" | "critical";
+export function callDurationAlert(elapsedMs: number): CallAlertLevel {
+  if (elapsedMs >= LONG_CALL_CRIT_MS) return "critical";
+  if (elapsedMs >= LONG_CALL_WARN_MS) return "warn";
+  return "normal";
+}
+/** Limpa texto colado (Ctrl+V) deixando apenas caracteres discáveis. */
+export function sanitizeDialPaste(raw: string): string {
+  return raw.replace(/[^0-9*#+]/g, "").slice(0, 32);
+}
+/** Verifica se o número da chamada começa com o ID de condomínio de algum aviso ativo. */
+export function matchCondoNotice<T extends { condoId: string }>(peer: string, notices: T[]): T | null {
+  const num = historyNumber(peer);
+  if (!num) return null;
+  let best: T | null = null;
+  for (const notice of notices) {
+    const prefix = notice.condoId.replace(/[^0-9]/g, "");
+    if (!prefix) continue;
+    if (num.startsWith(prefix) && (!best || prefix.length > best.condoId.replace(/[^0-9]/g, "").length)) {
+      best = notice;
+    }
+  }
+  return best;
+}
 export function checkPin(pin: string, saved: string = DEFAULT_PIN) {
   return pin.length > 0 && pin === saved;
 }
@@ -146,7 +179,7 @@ export function formatRelativeAge(ageMs: number): string {
 }
 
 /** Auditoria ao vivo via Lovable Cloud (HTTPS / Realtime). */
-export const APP_VERSION = "0.5.0";
+export const APP_VERSION = "0.6.0";
 export const CLOUD_HEARTBEAT_MS = 20_000;
 export const CLOUD_TTL_MS = 50_000;
 const PRESENCE_STATES: readonly Presence[] = ["unknown", "offline", "idle", "ringing", "busy", "dnd"];
@@ -158,6 +191,7 @@ export type CloudPresence = {
   reason: string;
   aa: boolean;
   activeCalls: number;
+  callsAnswered: number;
   since: number;
   receivedAt: number;
 };
@@ -197,7 +231,8 @@ export function cloudFromRpc(rows: unknown, now: number): Record<string, CloudPr
       state: resolvedState,
       reason: resolvedState === "dnd" && typeof o["dnd_reason"] === "string" ? o["dnd_reason"] : "",
       aa: typeof o["aa_enabled"] === "boolean" ? o["aa_enabled"] : true,
-      activeCalls: resolvedState === "busy" && typeof o["active_calls"] === "number" ? o["active_calls"] : 0,
+      activeCalls: (resolvedState === "busy" || resolvedState === "dnd") && typeof o["active_calls"] === "number" ? o["active_calls"] : 0,
+      callsAnswered: resolvedState !== "offline" && typeof o["calls_answered"] === "number" ? Math.max(0, o["calls_answered"]) : 0,
       since: now - stateAgeMs,
       receivedAt: now - ageMs,
     };
@@ -221,10 +256,44 @@ export function cloudFromRealtime(row: unknown, now: number): CloudPresence | nu
     state,
     reason: state === "dnd" && typeof o["dnd_reason"] === "string" ? o["dnd_reason"] : "",
     aa: typeof o["aa_enabled"] === "boolean" ? o["aa_enabled"] : true,
-    activeCalls: state === "busy" && typeof o["active_calls"] === "number" ? o["active_calls"] : 0,
+    activeCalls: (state === "busy" || state === "dnd") && typeof o["active_calls"] === "number" ? o["active_calls"] : 0,
+    callsAnswered: state !== "offline" && typeof o["calls_answered"] === "number" ? Math.max(0, o["calls_answered"]) : 0,
     since: now - stateAgeMs,
     receivedAt: now,
   };
+}
+
+/** Operadores atualmente em saída física da sala (Banheiro, Água, Alimentação). */
+export function findAwayOperators(cloud: Record<string, CloudPresence>, now: number, excludeExt?: string): CloudPresence[] {
+  return Object.values(cloud)
+    .filter((item) => item.ext !== excludeExt && freshCloud(item, now) && item.state === "dnd" && isPhysicalDndReason(item.reason))
+    .sort((a, b) => a.since - b.since);
+}
+
+export type ShiftRankEntry = {
+  ext: string;
+  name: string;
+  callsAnswered: number;
+  state: Presence;
+  reason: string;
+};
+
+/** Ranking ao vivo de atendimentos no plantão (somente operadores em plantão ativo). */
+export function buildShiftRanking(
+  cloud: Record<string, CloudPresence>,
+  now: number,
+  aliases: Record<string, string> = {},
+): ShiftRankEntry[] {
+  return Object.values(cloud)
+    .filter((item) => freshCloud(item, now) && item.state !== "offline")
+    .map((item) => ({
+      ext: item.ext,
+      name: (aliases[item.ext] || item.name || item.ext).trim(),
+      callsAnswered: item.callsAnswered,
+      state: item.state,
+      reason: item.reason,
+    }))
+    .sort((a, b) => b.callsAnswered - a.callsAnswered || a.name.localeCompare(b.name, "pt-BR"));
 }
 
 export type AuditContact = { id: string; name: string; ext: string; blf: boolean; auto?: boolean };
