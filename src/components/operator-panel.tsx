@@ -222,10 +222,20 @@ export function RankingPostIt({
     <div
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      className="absolute right-0 top-1/2 z-30 flex -translate-y-1/2 items-center"
+      className="absolute left-0 top-1/2 z-30 flex -translate-y-1/2 items-center"
     >
+      <button
+        type="button"
+        aria-label="Ranking do plantão"
+        onClick={() => { if (pinned) { setPinned(false); setHovered(false); } else setPinned(true); }}
+        title="Passe o mouse ou clique para ver o ranking do plantão"
+        className="flex flex-col items-center gap-0.5 rounded-r-lg border border-l-0 border-warning/60 bg-warning/20 px-1 py-1.5 text-[9px] font-bold text-warning shadow transition hover:bg-warning/30"
+      >
+        <Trophy size={11} />
+        <span className="font-display tabular-nums leading-none">{ownCount}</span>
+      </button>
       {open && (
-        <div className="mr-0.5 w-52 rounded-l-2xl border border-r-0 border-warning/50 bg-card/95 p-2.5 shadow-xl backdrop-blur">
+        <div className="ml-0.5 w-52 rounded-r-2xl border border-l-0 border-warning/50 bg-card/95 p-2.5 shadow-xl backdrop-blur">
           <div className="flex items-center justify-between gap-1">
             <p className="flex items-center gap-1 font-display text-xs font-semibold text-warning">
               <Trophy size={12} /> Ranking do plantão
@@ -261,16 +271,6 @@ export function RankingPostIt({
           </div>
         </div>
       )}
-      <button
-        type="button"
-        aria-label="Ranking do plantão"
-        onClick={() => { if (pinned) { setPinned(false); setHovered(false); } else setPinned(true); }}
-        title="Passe o mouse ou clique para ver o ranking do plantão"
-        className="flex flex-col items-center gap-0.5 rounded-l-lg border border-r-0 border-warning/60 bg-warning/20 px-1 py-1.5 text-[9px] font-bold text-warning shadow transition hover:bg-warning/30"
-      >
-        <Trophy size={11} />
-        <span className="font-display tabular-nums leading-none">{ownCount}</span>
-      </button>
     </div>
   );
 }

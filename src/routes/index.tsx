@@ -89,6 +89,8 @@ function Softphone() {
   const [singleCallMode, setSingleCallMode] = useState(true);
   const [operatorName, setOperatorName] = useState("");
   const [shiftName, setShiftName] = useState("");
+  const [shiftErr, setShiftErr] = useState("");
+  const [shiftEndedManually, setShiftEndedManually] = useState(false);
   const [alertVol, setAlertVol] = useState(100);
   const [semaforo, setSemaforo] = useState<Semaforo>(DEFAULT_SEMAFORO);
   const [dndReason, setDndReason] = useState("");
@@ -112,6 +114,8 @@ function Softphone() {
   const [confirmAwayReason, setConfirmAwayReason] = useState<string | null>(null);
   const [dismissedNoticeKey, setDismissedNoticeKey] = useState("");
 
+  const dialInputRef = useRef<HTMLInputElement>(null);
+  const lastPasteAtRef = useRef(0);
   const subsRef = useRef<Record<string, any>>({});
   const uaRef = useRef<any>(null);
   const sessionsRef = useRef<Record<string, any>>({});
@@ -248,8 +252,10 @@ function Softphone() {
 
   useEffect(() => {
     setPanelOpen(localStorage.getItem("panelOpen") !== "0");
-    const off = Number(localStorage.getItem("offDuty")) || null;
-    setOffDuty(off);
+    const savedOff = Number(localStorage.getItem("offDuty")) || null;
+    const sessionActive = sessionStorage.getItem("shiftActive") === "1";
+    let initialOff: number | null = savedOff;
+    let endedManually = !!savedOff;
     const saved = localStorage.getItem("sipcfg");
     let initialName = localStorage.getItem("operatorName") || "";
     if (saved) {
@@ -258,19 +264,26 @@ function Softphone() {
         if (parsed.success) {
           setCfg(parsed.data); setSavedCfg(parsed.data);
           if (!initialName) initialName = parsed.data.user || parsed.data.login;
-          if (!off) connect(parsed.data);
+          if (!savedOff && !sessionActive) {
+            initialOff = Date.now();
+            endedManually = false;
+          } else if (!savedOff) {
+            connect(parsed.data);
+          }
         } else setShowCfg(true);
       } catch { setShowCfg(true); }
     } else setShowCfg(true);
+    setOffDuty(initialOff);
+    setShiftEndedManually(endedManually);
     setOperatorName(initialName);
-    setShiftName(initialName);
+    setShiftName("");
     setDnd(localStorage.getItem("dnd") === "1");
     setDndSince(Number(localStorage.getItem("dndSince")) || null);
     setSupervisor(localStorage.getItem("supervisor") === "1");
     setDndReason(localStorage.getItem("dndReason") || "");
     setSingleCallMode(localStorage.getItem("singleCallMode") !== "0");
     const savedAnswered = Number(localStorage.getItem("callsAnswered"));
-    if (!off && Number.isFinite(savedAnswered) && savedAnswered > 0) setCallsAnswered(Math.floor(savedAnswered));
+    if (!initialOff && Number.isFinite(savedAnswered) && savedAnswered > 0) setCallsAnswered(Math.floor(savedAnswered));
     const top = localStorage.getItem("onTop") === "1"; setOnTopState(top); setOnTop(top);
     const av = Number(localStorage.getItem("alertVol")); if (localStorage.getItem("alertVol") !== null && av >= 0 && av <= 100) setAlertVol(av);
     try { setSemaforo({ ...DEFAULT_SEMAFORO, ...JSON.parse(localStorage.getItem("semaforo") || "{}") }); } catch {}
@@ -620,6 +633,19 @@ function Softphone() {
     if (modalOpen || offDuty !== null) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (isEditableElement(e.target)) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "v") {
+        dialInputRef.current?.focus();
+        const before = lastPasteAtRef.current;
+        window.setTimeout(() => {
+          if (lastPasteAtRef.current !== before) return;
+          if (!navigator.clipboard?.readText) return;
+          void navigator.clipboard.readText().then((txt) => {
+            const clean = sanitizeDialPaste(txt);
+            if (clean) setNumber(clean);
+          }).catch(() => {});
+        }, 50);
+        return;
+      }
       const cmd = classifyDialKey(e.key, { ctrl: e.ctrlKey, meta: e.metaKey, alt: e.altKey });
       if (!cmd) return;
       if (cmd.action === "digit") {
@@ -643,9 +669,11 @@ function Softphone() {
     };
     const onPaste = (e: ClipboardEvent) => {
       if (isEditableElement(e.target)) return;
-      const clean = sanitizeDialPaste(e.clipboardData?.getData("text") || "");
+      const raw = e.clipboardData?.getData("text/plain") || e.clipboardData?.getData("text") || "";
+      const clean = sanitizeDialPaste(raw);
       if (!clean) return;
       e.preventDefault();
+      lastPasteAtRef.current = Date.now();
       setNumber(clean);
     };
     window.addEventListener("keydown", onKeyDown);
@@ -710,8 +738,11 @@ function Softphone() {
     if (cfg.login) offline[cfg.login] = "offline";
     presRef.current = offline;
     setPres(offline);
+    sessionStorage.removeItem("shiftActive");
+    setShiftEndedManually(true);
     const t = Date.now(); setOffDuty(t); localStorage.setItem("offDuty", String(t));
-    setShiftName(operatorName || savedCfg.user || savedCfg.login);
+    setShiftName("");
+    setShiftErr("");
     setCallsAnswered(0);
     localStorage.setItem("callsAnswered", "0");
     if (ownExt) {
@@ -719,11 +750,15 @@ function Softphone() {
     }
   }
   function startShift() {
-    const chosen = shiftName.trim() || savedCfg.user || savedCfg.login;
-    if (chosen) { setOperatorName(chosen); localStorage.setItem("operatorName", chosen); }
+    const chosen = shiftName.trim();
+    if (!chosen) { setShiftErr("Informe seu nome para iniciar o plantão"); return; }
+    setShiftErr("");
+    setOperatorName(chosen); localStorage.setItem("operatorName", chosen);
+    sessionStorage.setItem("shiftActive", "1");
     setCallsAnswered(0);
     localStorage.setItem("callsAnswered", "0");
     setOffDuty(null); localStorage.removeItem("offDuty");
+    setShiftEndedManually(false);
     presRef.current = Object.fromEntries(contacts.map((c) => [c.ext, "unknown" as Presence]));
     setPres(presRef.current);
     connect(cfg);
@@ -779,7 +814,7 @@ function Softphone() {
       setOperatorName(fallback); localStorage.setItem("operatorName", fallback);
     }
     setCfgErr(""); setShowCfg(false);
-    if (!offDuty) connect(next);
+    if (!offDuty) { sessionStorage.setItem("shiftActive", "1"); connect(next); }
   }
 
   const statusTxt = { off: "Desconectado", connecting: "Conectando…", registered: "Registrado", failed: "Falha" }[reg];
@@ -919,7 +954,7 @@ function Softphone() {
               {(singleCallMode || !busyCall) && (
                 <LastContactStrip info={lastContact} ownExt={ownExt} now={now} canCall={reg === "registered" && calls.length < 4} onCallColleague={(ext) => void call(ext)} />
               )}
-              <input value={number} maxLength={32} onChange={(e) => setNumber(e.target.value.replace(/[^0-9*#+]/g, ""))} onPaste={(e) => { const clean = sanitizeDialPaste(e.clipboardData.getData("text")); if (clean) { e.preventDefault(); setNumber(clean); } }} onKeyDown={(e) => { if (e.key === "Enter" && number.trim()) { e.preventDefault(); void call(); } }}
+              <input ref={dialInputRef} value={number} maxLength={32} onChange={(e) => setNumber(e.target.value.replace(/[^0-9*#+]/g, ""))} onPaste={(e) => { const raw = e.clipboardData.getData("text/plain") || e.clipboardData.getData("text"); const clean = sanitizeDialPaste(raw); if (clean) { e.preventDefault(); lastPasteAtRef.current = Date.now(); setNumber(clean); } }} onKeyDown={(e) => { if (e.key === "Enter" && number.trim()) { e.preventDefault(); void call(); } }}
                 placeholder={selected || dialing ? "Discar apto / ramal · Enter liga" : "Digite o número"} aria-label={selected || dialing ? "Número da nova linha" : "Número"}
                 className="h-7 w-full bg-transparent text-center font-display text-base tracking-wider text-foreground outline-none placeholder:text-[11px] placeholder:text-muted-foreground" />
             </div>
@@ -965,22 +1000,30 @@ function Softphone() {
               />
             )}
             {offDuty && (
-              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-card/95 p-5 text-center backdrop-blur">
-                <span className="flex h-14 w-14 items-center justify-center rounded-full bg-secondary text-muted-foreground"><Power size={25} /></span>
-                <div><p className="font-display text-lg font-semibold text-foreground">Plantão encerrado</p><p className="mt-1 text-xs text-muted-foreground">às {new Date(offDuty).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })} · ramal inativo</p></div>
+              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-card/95 p-5 text-center backdrop-blur">
+                <span className="flex h-12 w-12 items-center justify-center rounded-full bg-secondary text-muted-foreground"><Power size={22} /></span>
+                <div>
+                  <p className="font-display text-base font-semibold text-foreground">{shiftEndedManually ? "Plantão encerrado" : "Iniciar plantão"}</p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {shiftEndedManually
+                      ? `às ${new Date(offDuty).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })} · ramal inativo`
+                      : `${ownExt ? `Ramal ${ownExt} · ` : ""}identifique-se para começar`}
+                  </p>
+                </div>
                 <label className="w-full text-left text-[11px] text-muted-foreground">
                   Operador no plantão
                   <input
                     autoFocus
                     maxLength={40}
                     value={shiftName}
-                    placeholder={savedCfg.user || savedCfg.login || "Seu nome"}
+                    placeholder="Digite seu nome"
                     aria-label="Nome do operador"
-                    onChange={(e) => setShiftName(e.target.value)}
+                    onChange={(e) => { setShiftName(e.target.value); if (shiftErr) setShiftErr(""); }}
                     onKeyDown={(e) => { if (e.key === "Enter") startShift(); }}
                     className="mt-1 w-full rounded-xl border border-input bg-secondary px-3 py-2 text-center text-sm font-medium text-foreground outline-none focus:border-primary"
                   />
                 </label>
+                {shiftErr && <p className="text-[11px] text-destructive">{shiftErr}</p>}
                 <button onClick={startShift} className="flex items-center gap-2 rounded-xl bg-success px-5 py-2.5 text-sm font-medium text-success-foreground shadow-lg transition active:scale-95"><Phone size={16} /> Iniciar plantão</button>
               </div>
             )}
