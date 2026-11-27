@@ -16,15 +16,15 @@
 - [x] Corrigir rolagem e proporções durante chamadas no modo chamada única (preview 260×440 com DND, duas linhas e último atendimento).
 - [x] Corrigir oscilação de presença no instante de chegada do heartbeat (sem aumentar o prazo de desconexão).
 - [x] Salvar e restaurar posição da janela de chamadas no desktop e no preview (posição e limites verificados no preview; 49 testes aprovados).
-- [ ] Pacote v0.6.0:
-  - [ ] Modo chamada única livre no cabeçalho (sem PIN).
-  - [ ] DND liberado durante ligações (motor SIP nativo + UI).
-  - [ ] Contador pessoal de atendimentos + aba lateral de ranking do plantão (reseta ao encerrar plantão).
-  - [ ] Painel do Operador (último atendimento, mural de recados e mensagens livres entre colegas).
-  - [ ] Trava mestra da gerência para mensagens entre operadores.
-  - [ ] Mural de recados da gerência e alerta automático por ID de condomínio no toque.
-  - [ ] Regra de ausência da sala (1 operador fora: Banheiro/Água/Alimentação em laranja; Atendimento/Descanso em azul; indicador no topo + aviso preventivo).
-  - [ ] Transferência de chamadas (direta e com consulta via SIP REFER / JsSIP).
-  - [ ] Smart Paste (Ctrl+V) e piscar na barra de tarefas do Windows ao tocar.
-  - [ ] Destaque de ligações longas (5 min amarelo / 8 min vermelho) no monitoramento.
-- [ ] Validar no .exe com o Issabel real e movimentação da janela nativa do Windows (bloqueado: Windows e rede interna do Igor indisponíveis neste ambiente).
+- [x] Pacote v0.6.0:
+  - [x] Modo chamada única livre no cabeçalho (sem PIN).
+  - [x] DND liberado durante ligações (motor SIP nativo + UI).
+  - [x] Contador pessoal de atendimentos + aba lateral de ranking do plantão (reseta ao encerrar plantão).
+  - [x] Painel do Operador (último atendimento, mural de recados e mensagens livres entre colegas).
+  - [x] Trava mestra da gerência para mensagens entre operadores.
+  - [x] Mural de recados da gerência e alerta automático por ID de condomínio no toque.
+  - [x] Regra de ausência da sala (1 operador fora: Banheiro/Água/Alimentação em laranja; Atendimento/Descanso em azul; indicador no topo + aviso preventivo).
+  - [x] Transferência de chamadas (direta e com consulta via SIP REFER / JsSIP).
+  - [x] Smart Paste (Ctrl+V) e piscar na barra de tarefas do Windows ao tocar.
+  - [x] Destaque de ligações longas (5 min amarelo / 8 min vermelho) no monitoramento.
+- [ ] Validar no .exe Windows com o Issabel real: transferência SIP REFER, DND durante chamada real, alerta na barra de tarefas e movimentação da janela nativa (bloqueado: Windows e rede interna do Igor indisponíveis neste ambiente).

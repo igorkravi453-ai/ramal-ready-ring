@@ -239,15 +239,15 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
   };
   return (
     <section className={`flex min-h-0 w-full flex-1 flex-col bg-card p-3 ${fill ? "h-full" : "h-[600px] rounded-3xl border border-border shadow-[var(--shadow-phone)]"}`}>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <h2 className="truncate font-display text-sm font-semibold text-foreground">Operadores</h2>
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
+          <h2 className="font-display text-sm font-semibold text-foreground">Operadores</h2>
           <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-medium ${cloudLive ? "bg-success/15 text-success" : "bg-warning/15 text-warning"}`}>
             <span className={`h-1.5 w-1.5 rounded-full ${cloudLive ? "bg-success" : "bg-warning animate-pulse"}`} />
             {cloudLive ? "Ao vivo" : "Conectando"}
           </span>
         </div>
-        <div className="flex shrink-0 items-center gap-1 text-[10px]">
+        <div className="flex flex-wrap items-center gap-1 text-[10px]">
           {(["all", "alert"] as const).map((f) => <button key={f} onClick={() => setFilter(f)} className={`rounded-md px-1.5 py-1 ${filter === f ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-secondary"}`}>{f === "all" ? "Todos" : "Alertas"}</button>)}
           {onOrderChange && (
             <button onClick={() => { setOrganizing((v) => !v); setEditingExt(null); }} aria-label={organizing ? "Concluir organização" : "Organizar posições"} title="Fixar e organizar a posição das estações" className={`flex items-center gap-0.5 rounded-md px-1.5 py-1 font-medium ${organizing ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary hover:text-foreground"}`}>

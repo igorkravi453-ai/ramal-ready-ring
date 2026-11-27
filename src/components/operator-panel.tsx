@@ -211,16 +211,18 @@ export function RankingPostIt({
   now: number;
   onResetOwn: () => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [pinned, setPinned] = useState(false);
   const [filter, setFilter] = useState<"all" | "idle">("all");
   const ranking = buildShiftRanking(cloudItems, now, aliases);
   const visible = filter === "idle" ? ranking.filter((r) => r.state === "idle") : ranking;
+  const open = hovered || pinned;
 
   return (
     <div
-      onMouseEnter={() => setOpen(true)}
-      onMouseLeave={() => setOpen(false)}
-      className="absolute right-0 top-14 z-30 flex items-start"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      className="absolute right-0 top-1/2 z-30 flex -translate-y-1/2 items-center"
     >
       {open && (
         <div className="mr-0.5 w-52 rounded-l-2xl border border-r-0 border-warning/50 bg-card/95 p-2.5 shadow-xl backdrop-blur">
@@ -262,7 +264,7 @@ export function RankingPostIt({
       <button
         type="button"
         aria-label="Ranking do plantão"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => { if (pinned) { setPinned(false); setHovered(false); } else setPinned(true); }}
         title="Passe o mouse ou clique para ver o ranking do plantão"
         className="flex flex-col items-center gap-0.5 rounded-l-lg border border-r-0 border-warning/60 bg-warning/20 px-1 py-1.5 text-[9px] font-bold text-warning shadow transition hover:bg-warning/30"
       >

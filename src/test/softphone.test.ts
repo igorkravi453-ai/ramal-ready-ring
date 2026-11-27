@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { checkPin, parsePresence, settlePresence, pinChangeError, centralPinInputError, trafficLight, classifyDialKey, isEditableElement, DND_NOTIFY_GRACE_MS, EMERGENCY_CODE, PIN_MAX_ATTEMPTS, PIN_LOCKOUT_MS, isPinLocked, pinLockRemainingMs, recordPinFailure, resetPinGuard } from "@/lib/softphone";
-import { formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, formatRelativeAge, freshCloud, resolveStationPresence, cloudFromRpc, cloudFromRealtime, mergeContactsWithCloud, orderContacts, moveStation, reorderStation, HISTORY_LIMIT, CLOUD_TTL_MS, DND_OFF_CODE, type HistoryEntry, type CloudPresence } from "@/lib/softphone";
+import { formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, formatRelativeAge, freshCloud, resolveStationPresence, cloudFromRpc, cloudFromRealtime, mergeContactsWithCloud, orderContacts, moveStation, reorderStation, isPhysicalDndReason, findAwayOperators, buildShiftRanking, sanitizeDialPaste, callDurationAlert, matchCondoNotice, LONG_CALL_WARN_MS, LONG_CALL_CRIT_MS, HISTORY_LIMIT, CLOUD_TTL_MS, DND_OFF_CODE, type HistoryEntry, type CloudPresence } from "@/lib/softphone";
 import { parseInteraction, interactionSummary, QUICK_MESSAGES, QUICK_REACTIONS, INTERACTION_MAX_PAYLOAD } from "@/lib/interactions";
+import { isNoticeVisible, parseTeamNotice } from "@/lib/team-board";
 describe("app PIN", () => {
   it("factory PIN is 1234", () => expect(checkPin("1234")).toBe(true));
   it("rejects other PINs", () => expect(checkPin("0000")).toBe(false));
@@ -64,7 +65,7 @@ describe("histórico de chamadas", () => {
 });
 
 describe("auditoria ao vivo na nuvem", () => {
-  const item: CloudPresence = { ext: "2102", name: "Igor", state: "dnd", reason: "Banheiro", aa: false, activeCalls: 0, since: 900, receivedAt: 1_000 };
+  const item: CloudPresence = { ext: "2102", name: "Igor", state: "dnd", reason: "Banheiro", aa: false, activeCalls: 0, callsAnswered: 0, since: 900, receivedAt: 1_000 };
   it("aceita presença fresca e expira após CLOUD_TTL_MS (50s)", () => {
     expect(freshCloud(item, 1_000 + CLOUD_TTL_MS - 1)).toBe(true);
     expect(freshCloud(item, 1_000 + CLOUD_TTL_MS)).toBe(false);
@@ -193,7 +194,7 @@ describe("bloqueio anti-chute do PIN e troca centralizada", () => {
 });
 
 describe("status offline definitivo e posições fixas das estações", () => {
-  const offlineCloud: CloudPresence = { ext: "2105", name: "Supervisor", state: "offline", reason: "", aa: true, activeCalls: 0, since: 1_000, receivedAt: 1_000 };
+  const offlineCloud: CloudPresence = { ext: "2105", name: "Supervisor", state: "offline", reason: "", aa: true, activeCalls: 0, callsAnswered: 0, since: 1_000, receivedAt: 1_000 };
   it("mantém offline na nuvem mesmo se o Issabel BLF reportar idle após expirar o heartbeat", () => {
     expect(resolveStationPresence(offlineCloud, "idle", 1_000 + CLOUD_TTL_MS + 60_000)).toBe("offline");
     expect(resolveStationPresence(offlineCloud, "idle", 5_000)).toBe("offline");
@@ -234,5 +235,78 @@ describe("lupa no histórico e último atendimento por destino", () => {
     expect(formatRelativeAge(15_000)).toBe("agora");
     expect(formatRelativeAge(4 * 60_000)).toBe("há 4 min");
     expect(formatRelativeAge(95 * 60_000)).toBe("há 1h 35m");
+  });
+});
+
+describe("regra de ausência da sala, ranking do plantão, mural de condomínio e ligações longas", () => {
+  it("separa DND físico (Banheiro, Água, Alimentação) de DND no posto (Atendimento, Descanso)", () => {
+    expect(isPhysicalDndReason("Banheiro")).toBe(true);
+    expect(isPhysicalDndReason("Água")).toBe(true);
+    expect(isPhysicalDndReason("Alimentação")).toBe(true);
+    expect(isPhysicalDndReason("Atendimento")).toBe(false);
+    expect(isPhysicalDndReason("Descanso")).toBe(false);
+  });
+
+  it("identifica operador fora da sala excluindo o próprio ramal e estações expiradas", () => {
+    const cloud: Record<string, CloudPresence> = {
+      "2102": { ext: "2102", name: "Igor", state: "dnd", reason: "Banheiro", aa: true, activeCalls: 0, callsAnswered: 3, since: 500, receivedAt: 10_000 },
+      "2105": { ext: "2105", name: "Lucas", state: "dnd", reason: "Água", aa: true, activeCalls: 0, callsAnswered: 5, since: 400, receivedAt: 10_000 },
+      "2106": { ext: "2106", name: "Ana", state: "dnd", reason: "Atendimento", aa: true, activeCalls: 1, callsAnswered: 8, since: 300, receivedAt: 10_000 },
+      "2107": { ext: "2107", name: "Expirado", state: "dnd", reason: "Banheiro", aa: true, activeCalls: 0, callsAnswered: 1, since: 100, receivedAt: 10_000 - CLOUD_TTL_MS - 1 },
+    };
+    expect(findAwayOperators(cloud, 10_000, "2102").map((x) => x.ext)).toEqual(["2105"]);
+    expect(findAwayOperators(cloud, 10_000).map((x) => x.ext)).toEqual(["2105", "2102"]);
+  });
+
+  it("monta o ranking do plantão por atendimentos decrescentes excluindo offline", () => {
+    const cloud: Record<string, CloudPresence> = {
+      "2102": { ext: "2102", name: "Igor", state: "idle", reason: "", aa: true, activeCalls: 0, callsAnswered: 7, since: 1_000, receivedAt: 10_000 },
+      "2105": { ext: "2105", name: "Lucas", state: "busy", reason: "", aa: true, activeCalls: 1, callsAnswered: 14, since: 1_000, receivedAt: 10_000 },
+      "2106": { ext: "2106", name: "Ana", state: "offline", reason: "", aa: true, activeCalls: 0, callsAnswered: 20, since: 1_000, receivedAt: 10_000 },
+    };
+    const rank = buildShiftRanking(cloud, 10_000, { "2105": "Lucas Sup" });
+    expect(rank.map((r) => [r.ext, r.name, r.callsAnswered])).toEqual([
+      ["2105", "Lucas Sup", 14],
+      ["2102", "Igor", 7],
+    ]);
+  });
+
+  it("dispara alerta de condomínio quando o ramal/chamada começa com o ID cadastrado", () => {
+    const notices = [
+      { id: "n1", condoId: "180", message: "Portão social em manutenção" },
+      { id: "n2", condoId: "1804", message: "Interfone bloco 4 sem áudio" },
+      { id: "n3", condoId: "", message: "Aviso geral" },
+    ];
+    expect(matchCondoNotice("180201", notices)?.id).toBe("n1");
+    expect(matchCondoNotice("Cond 180 (180402)", notices)?.id).toBe("n2");
+    expect(matchCondoNotice("045102", notices)).toBeNull();
+  });
+
+  it("limpa caracteres estranhos no Smart Paste (Ctrl+V)", () => {
+    expect(sanitizeDialPaste("(11) 99999-1234")).toBe("11999991234");
+    expect(sanitizeDialPaste("Cond 180 - Apto 402")).toBe("180402");
+    expect(sanitizeDialPaste("   ")).toBe("");
+  });
+
+  it("classifica ligações longas em normal, aviso (5 min) e crítico (8 min)", () => {
+    expect(callDurationAlert(LONG_CALL_WARN_MS - 1)).toBe("normal");
+    expect(callDurationAlert(LONG_CALL_WARN_MS)).toBe("warn");
+    expect(callDurationAlert(LONG_CALL_CRIT_MS - 1)).toBe("warn");
+    expect(callDurationAlert(LONG_CALL_CRIT_MS)).toBe("critical");
+  });
+
+  it("interpreta avisos do mural e respeita expiração", () => {
+    const parsed = parseTeamNotice({
+      id: "abc",
+      condo_id: "180",
+      message: "Sem energia na guarita",
+      author_name: "Igor",
+      active: true,
+      created_at: "2026-11-27T09:00:00.000Z",
+      expires_at: "2026-11-27T11:00:00.000Z",
+    });
+    expect(parsed?.condoId).toBe("180");
+    expect(parsed && isNoticeVisible(parsed, Date.parse("2026-11-27T10:00:00.000Z"))).toBe(true);
+    expect(parsed && isNoticeVisible(parsed, Date.parse("2026-11-27T11:00:00.000Z"))).toBe(false);
   });
 });
