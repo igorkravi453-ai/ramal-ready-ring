@@ -1088,7 +1088,6 @@ function Softphone() {
                 ownExt={ownExt}
                 ownCount={callsAnswered}
                 now={now}
-                onResetOwn={() => { setCallsAnswered(0); localStorage.setItem("callsAnswered", "0"); }}
               />
             )}
             {offDuty && (

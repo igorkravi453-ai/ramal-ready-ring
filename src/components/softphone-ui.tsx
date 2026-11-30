@@ -1,7 +1,6 @@
-import { Button } from "@/components/ui/button";
 import { useEffect, useState } from "react";
-import { Plus, Trash2, X, Minus, Square, MessageSquare, MessageSquareOff, Megaphone, ArrowUpDown, ChevronLeft, ChevronRight, Pencil, KeyRound, AlertTriangle, Check, Headphones, AudioLines, ParkingSquare, Phone } from "lucide-react";
-import { callDurationAlert, formatDuration, freshCloud, isPhysicalDndReason, mergeContactsWithCloud, moveStation, orderContacts, reorderStation, resolveStationPresence, spyListenCode, spyWhisperCode, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
+import { Plus, Trash2, X, Minus, Square, MessageSquare, MessageSquareOff, Megaphone, ArrowUpDown, Pencil, KeyRound, AlertTriangle, Check, Headphones, GripVertical, ParkingSquare, Phone } from "lucide-react";
+import { callDurationAlert, formatDuration, freshCloud, isPhysicalDndReason, mergeContactsWithCloud, orderContacts, reorderStation, resolveStationPresence, spyListenCode, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
 import { useCloudPresenceMonitor } from "@/lib/cloud-presence";
 import { useSupervisorAlerts } from "@/lib/cloud-extras";
 import { useSupervisorInteractions } from "@/lib/interactions";
@@ -67,6 +66,7 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
   const [interactTarget, setInteractTarget] = useState<Contact | null>(null);
   const [organizing, setOrganizing] = useState(false);
   const [dragExt, setDragExt] = useState<string | null>(null);
+  const [dragOverExt, setDragOverExt] = useState<string | null>(null);
   const [editingExt, setEditingExt] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
   const [showPinModal, setShowPinModal] = useState(false);
@@ -142,7 +142,6 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
         : c.blf ? PRES[st].label : "Sem presença";
     const lastSent = latestInteractions[c.ext];
     const pendingAck = !!lastSent && !lastSent.acknowledgedAt;
-    const idx = visibleExts.indexOf(c.ext);
     const isEditing = editingExt === c.ext;
     const cardTone = st === "dnd"
       ? (awayDnd
@@ -165,11 +164,12 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
       <li
         key={c.id}
         draggable={organizing}
-        onDragStart={() => setDragExt(c.ext)}
-        onDragOver={(e) => { if (organizing) e.preventDefault(); }}
-        onDrop={() => { if (organizing && dragExt && dragExt !== c.ext) onOrderChange?.(reorderStation(stationOrder, visibleExts, dragExt, c.ext)); setDragExt(null); }}
-        onDragEnd={() => setDragExt(null)}
-        className={`group relative rounded-lg border px-2 py-1.5 transition hover:bg-secondary ${cardTone} ${organizing ? "cursor-grab ring-1 ring-primary/30" : ""}`}
+        onDragStart={(e) => { setDragExt(c.ext); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", c.ext); }}
+        onDragOver={(e) => { if (organizing && dragExt) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setDragOverExt(c.ext); } }}
+        onDragLeave={() => { if (dragOverExt === c.ext) setDragOverExt(null); }}
+        onDrop={(e) => { e.preventDefault(); if (organizing && dragExt && dragExt !== c.ext) onOrderChange?.(reorderStation(stationOrder, visibleExts, dragExt, c.ext)); setDragExt(null); setDragOverExt(null); }}
+        onDragEnd={() => { setDragExt(null); setDragOverExt(null); }}
+        className={`group relative rounded-lg border px-2 py-1.5 transition ${dragExt === c.ext ? "opacity-40" : ""} ${dragOverExt === c.ext && dragExt && dragExt !== c.ext ? "ring-2 ring-primary" : ""} hover:bg-secondary ${cardTone} ${organizing ? "cursor-grab active:cursor-grabbing ring-1 ring-primary/30" : ""}`}
       >
         {isEditing ? (
           <div className="flex items-center gap-1 pr-1">
@@ -190,7 +190,7 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
           <button
             onClick={() => !organizing && onCall(c.ext)}
             onDoubleClick={(e) => { e.stopPropagation(); startEdit(c, displayName); }}
-            title={organizing ? "Arraste ou use as setas para posicionar" : `Ligar para ${c.ext} (clique duplo para renomear)`}
+            title={organizing ? "Segure e arraste para posicionar" : `Ligar para ${c.ext} (clique duplo para renomear)`}
             className="flex w-full items-center gap-2 pr-10 text-left"
           >
             <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent font-display text-[9px] text-foreground">{initials(displayName)}</span>
@@ -216,10 +216,7 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
         {!isEditing && (
           <div className="absolute right-1 top-1.5 flex items-center gap-0.5">
             {organizing ? (
-              <>
-                <button aria-label={`Mover ${displayName} para trás`} disabled={idx <= 0} onClick={() => onOrderChange?.(moveStation(stationOrder, visibleExts, c.ext, -1))} className="rounded p-1 text-foreground hover:bg-primary/20 disabled:opacity-25"><ChevronLeft size={12} /></button>
-                <button aria-label={`Mover ${displayName} para frente`} disabled={idx < 0 || idx >= visibleExts.length - 1} onClick={() => onOrderChange?.(moveStation(stationOrder, visibleExts, c.ext, 1))} className="rounded p-1 text-foreground hover:bg-primary/20 disabled:opacity-25"><ChevronRight size={12} /></button>
-              </>
+              <span aria-hidden className="flex items-center text-primary/70"><GripVertical size={13} /></span>
             ) : (
               <>
                 {onRename && <button aria-label={`Renomear ${displayName}`} title="Renomear estação" onClick={() => startEdit(c, displayName)} className="hidden rounded-full p-1 text-muted-foreground hover:text-foreground group-hover:flex"><Pencil size={10} /></button>}
@@ -235,26 +232,6 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
                 </button>
               </>
             )}
-          </div>
-        )}
-        {!isEditing && !organizing && st === "busy" && c.ext !== senderExt && (
-          <div className="mt-1.5 grid grid-cols-2 gap-1 border-t border-primary/20 pt-1">
-            <Button variant="ghost" size="sm"
-              aria-label="Ouvir chamadas (555)"
-              title="Escuta geral (555); * alterna chamadas — não seleciona este ramal"
-              onClick={() => { const code = spyListenCode(); if (code) onCall(code); }}
-              className="flex items-center justify-center gap-1 rounded-md bg-primary/15 py-0.5 text-[10px] font-semibold text-primary hover:bg-primary/25"
-            >
-              <Headphones size={10} /> Ouvir
-            </Button>
-            <button
-              aria-label={`Sussurrar para ${displayName}`}
-              title={`Sussurrar para o operador (${spyWhisperCode(c.ext)})`}
-              onClick={() => { const code = spyWhisperCode(c.ext); if (code) onCall(code); }}
-              className="flex items-center justify-center gap-1 rounded-md bg-warning/15 py-0.5 text-[10px] font-semibold text-warning hover:bg-warning/25"
-            >
-              <AudioLines size={10} /> Sussurrar
-            </button>
           </div>
         )}
       </li>
@@ -341,13 +318,24 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
       )}
       {organizing && (
         <p className="mt-1.5 rounded-lg border border-primary/30 bg-primary/10 px-2.5 py-1 text-[10px] text-primary">
-          Arraste os cartões ou use as setas para definir a ordem fixa da sala. Clique em <b>Concluir</b> ao terminar.
+          Segure e arraste os cartões para definir a ordem fixa da sala. Clique em <b>Concluir</b> ao terminar.
         </p>
       )}
       {semaforo.on && (
-        <div role="status" className="mt-2 flex items-center gap-2 rounded-lg border border-border bg-secondary/40 px-2.5 py-1.5" title={`Verde até ${semaforo.green} · amarelo até ${semaforo.yellow} · vermelho acima`}>
-          <span className="flex gap-1 rounded-full bg-background px-1.5 py-1">{(["green", "yellow", "red"] as const).map((l) => <span key={l} className={`h-2.5 w-2.5 rounded-full ${l === light ? lightCls : "bg-muted"}`} />)}</span>
-          <span className="text-[11px] text-foreground"><b className="font-display">{counts.busy}</b> em atendimento</span>
+        <div role="status" className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-border bg-secondary/40 px-2.5 py-1.5" title={`Verde até ${semaforo.green} · amarelo até ${semaforo.yellow} · vermelho acima`}>
+          <span className="flex items-center gap-2">
+            <span className="flex gap-1 rounded-full bg-background px-1.5 py-1">{(["green", "yellow", "red"] as const).map((l) => <span key={l} className={`h-2.5 w-2.5 rounded-full ${l === light ? lightCls : "bg-muted"}`} />)}</span>
+            <span className="text-[11px] text-foreground"><b className="font-display">{counts.busy}</b> em atendimento</span>
+          </span>
+          <button
+            onClick={() => { const code = spyListenCode(); if (code) onCall(code); }}
+            disabled={inCall === 0}
+            aria-label="Ouvir fila (555)"
+            title="Escuta geral da fila; * alterna entre as chamadas"
+            className="flex items-center gap-1 rounded-md bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary hover:bg-primary/25 disabled:opacity-40"
+          >
+            <Headphones size={11} /> Ouvir fila ({spyListenCode()})
+          </button>
         </div>
       )}
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-secondary/40 px-2.5 py-1 text-[10px]">

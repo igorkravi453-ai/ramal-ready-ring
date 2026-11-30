@@ -38,3 +38,6 @@
 - [x] Ajustar Ouvir para discar apenas 555 e permitir alternar com * sem alterar Issabel.
 - [x] Remover puxada direcionada dos colegas, preservando resgate de estacionamento.
 - [x] Compactar confirmação de estacionamento para janela pequena.
+- [x] Escuta geral movida para um botão único "Ouvir fila (555)" no topo do monitoramento (ativo só com chamada em andamento); cartões dos operadores voltam a ter altura uniforme e o botão "Sussurrar" saiu do painel.
+- [x] Ranking do plantão sem o filtro "Livres" e sem o botão "Zerar" (contador continua zerando sozinho ao encerrar o plantão).
+- [x] Modo Organizar reordena somente segurando e arrastando os cartões (alvo destacado, cartão arrastado esmaecido); setas removidas.

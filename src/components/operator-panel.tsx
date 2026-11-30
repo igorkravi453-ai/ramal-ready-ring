@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BellRing, Clock, Megaphone, MessageSquare, ParkingSquare, Phone, RotateCcw, Send, Trash2, Trophy, Users, X } from "lucide-react";
+import { BellRing, Clock, Megaphone, MessageSquare, ParkingSquare, Phone, Send, Trash2, Trophy, Users, X } from "lucide-react";
 import { buildShiftRanking, formatDuration, formatRelativeAge, isPhysicalDndReason, type CloudPresence } from "@/lib/softphone";
 import { INTERACTION_MAX_PAYLOAD, sendOperatorInteraction } from "@/lib/interactions";
 import type { LastContact } from "@/lib/cloud-extras";
@@ -248,20 +248,17 @@ export function RankingPostIt({
   ownExt,
   ownCount,
   now,
-  onResetOwn,
 }: {
   cloudItems: Record<string, CloudPresence>;
   aliases: Record<string, string>;
   ownExt: string;
   ownCount: number;
   now: number;
-  onResetOwn: () => void;
 }) {
   const [hovered, setHovered] = useState(false);
   const [pinned, setPinned] = useState(false);
-  const [filter, setFilter] = useState<"all" | "idle">("all");
   const ranking = buildShiftRanking(cloudItems, now, aliases);
-  const visible = filter === "idle" ? ranking.filter((r) => r.state === "idle") : ranking;
+  const visible = ranking;
   const open = hovered || pinned;
 
   return (
@@ -286,10 +283,6 @@ export function RankingPostIt({
             <p className="flex items-center gap-1 font-display text-xs font-semibold text-warning">
               <Trophy size={12} /> Ranking do plantão
             </p>
-            <div className="flex gap-0.5 text-[9px]">
-              <button onClick={() => setFilter("all")} className={`rounded px-1.5 py-0.5 ${filter === "all" ? "bg-warning/20 text-warning font-semibold" : "text-muted-foreground"}`}>Todos</button>
-              <button onClick={() => setFilter("idle")} className={`rounded px-1.5 py-0.5 ${filter === "idle" ? "bg-success/20 text-success font-semibold" : "text-muted-foreground"}`}>Livres</button>
-            </div>
           </div>
           {visible.length === 0 ? (
             <p className="py-3 text-center text-[10px] text-muted-foreground">Sem operadores no plantão.</p>
@@ -309,11 +302,8 @@ export function RankingPostIt({
               ))}
             </ol>
           )}
-          <div className="mt-2 flex items-center justify-between border-t border-border pt-1.5 text-[10px] text-muted-foreground">
+          <div className="mt-2 border-t border-border pt-1.5 text-[10px] text-muted-foreground">
             <span>Você: <b className="text-foreground tabular-nums">{ownCount}</b></span>
-            <button onClick={onResetOwn} title="Zerar contador do meu plantão" className="flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground">
-              <RotateCcw size={10} /> Zerar
-            </button>
           </div>
         </div>
       )}
