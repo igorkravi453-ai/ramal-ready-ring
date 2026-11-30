@@ -1,6 +1,8 @@
+import { createPortal } from "react-dom";
+import { Button } from "@/components/ui/button";
 import { useEffect, useRef, useState } from "react";
 import { BellRing, Clock, Mic, MicOff, ParkingSquare, Pause, Phone, PhoneForwarded, PhoneOff, Play, Plus, X } from "lucide-react";
-import { formatDuration, formatRelativeAge, nextFreeParkSlot, PARK_CODE } from "@/lib/softphone";
+import { formatDuration, formatRelativeAge, historyNumber, isEditableElement, SPY_LISTEN_CODE, nextFreeParkSlot, PARK_CODE } from "@/lib/softphone";
 import type { LastContact } from "@/lib/cloud-extras";
 import { isNative, nEmit, nListen, setOnTop } from "@/lib/native-sip";
 import { TitleBar } from "@/components/softphone-ui";
@@ -35,6 +37,7 @@ export type CallWindowAction =
   | { type: "hold"; id?: string }
   | { type: "resume"; id: string }
   | { type: "mute" }
+  | { type: "dtmf"; digit: string }
   | { type: "dial"; target: string }
   | { type: "transfer"; id: string; target: string; replaceId?: string }
   | { type: "park"; id: string; slot: string };
@@ -53,61 +56,34 @@ export function ParkCallModal({
 }) {
   const [slot, setSlot] = useState(() => nextFreeParkSlot(occupiedSlots));
   const cleanSlot = slot.replace(/[^0-9]/g, "");
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-3 backdrop-blur-sm">
-      <div className="w-full max-w-sm space-y-3 rounded-2xl border border-warning/50 bg-card p-4 shadow-xl">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="flex items-center gap-1.5 font-display text-sm font-semibold text-foreground">
-            <ParkingSquare size={16} className="text-warning" /> Estacionar chamada na central?
+  if (typeof document === "undefined") return null;
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-2 backdrop-blur-sm">
+      <div role="dialog" aria-modal="true" aria-labelledby="park-title" className="flex max-h-[calc(100dvh-16px)] w-full max-w-sm flex-col gap-2 overflow-hidden rounded-lg border border-warning/50 bg-card p-3 shadow-xl">
+        <div className="flex shrink-0 items-center justify-between gap-1">
+          <h2 id="park-title" className="flex min-w-0 items-center gap-1 font-display text-xs font-semibold text-foreground">
+            <ParkingSquare size={14} className="shrink-0 text-warning" /> Estacionar chamada?
           </h2>
-          <button aria-label="Fechar estacionamento" onClick={onClose} className="text-muted-foreground hover:text-foreground">
-            <X size={16} />
-          </button>
+          <Button variant="ghost" size="icon" aria-label="Fechar estacionamento" onClick={onClose} className="h-6 w-6 shrink-0 text-muted-foreground"><X size={14} /></Button>
         </div>
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          A ligação com <b className="text-foreground">{peer}</b> será transferida para a vaga de espera do Issabel (ramal <b className="text-warning">{PARK_CODE}</b>), liberando seu ramal imediatamente para outro atendimento. A central aloca automaticamente uma vaga (geralmente <b className="text-foreground">71, 72 ou 73</b>).
-        </p>
-        <div className="space-y-1.5 rounded-xl border border-border bg-secondary/40 p-2.5">
-          <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Vaga para avisar a equipe no painel</p>
-          <div className="flex items-center gap-1.5">
-            {["71", "72", "73"].map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                onClick={() => setSlot(preset)}
-                className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${cleanSlot === preset ? "border-warning bg-warning/20 text-warning" : "border-border bg-card text-muted-foreground hover:text-foreground"}`}
-              >
-                Vaga {preset}
-              </button>
-            ))}
-            <input
-              value={slot}
-              maxLength={4}
-              onChange={(e) => setSlot(e.target.value.replace(/[^0-9]/g, ""))}
-              aria-label="Número da vaga de estacionamento"
-              placeholder="71"
-              className="w-16 rounded-lg border border-input bg-background px-2 py-1 text-center font-display text-xs text-foreground outline-none focus:border-warning"
-            />
-          </div>
-          <p className="text-[10px] text-muted-foreground">
-            Qualquer colega poderá clicar em <b>Puxar Vaga {cleanSlot || "71"}</b> no Painel do Operador para atender.
+        <div className="min-h-0 space-y-2 overflow-y-auto">
+          <p className="break-words text-[11px] leading-snug text-muted-foreground">
+            Enviar <b className="text-foreground">{peer}</b> para espera na central (<b>{PARK_CODE}</b>) e liberar seu ramal?
           </p>
+          <p className="text-[10px] leading-snug text-muted-foreground">A central escolhe a vaga. Informe a vaga anunciada para avisar a equipe.</p>
+          <div className="grid grid-cols-4 gap-1">
+            {["71", "72", "73"].map((preset) => (
+              <Button key={preset} variant="outline" size="sm" type="button" onClick={() => setSlot(preset)} aria-pressed={cleanSlot === preset} className={`h-7 min-w-0 px-1 text-xs ${cleanSlot === preset ? "border-warning bg-warning/20 text-warning" : "text-muted-foreground"}`}>{preset}</Button>
+            ))}
+            <input value={slot} maxLength={4} onChange={(e) => setSlot(e.target.value.replace(/[^0-9]/g, ""))} aria-label="Número da vaga de estacionamento" placeholder="Outra" className="h-7 w-full min-w-0 rounded-md border border-input bg-background px-1 text-center text-xs text-foreground outline-none focus:border-warning" />
+          </div>
         </div>
-        <div className="grid grid-cols-2 gap-2">
-          <button type="button" onClick={onClose} className="rounded-xl border border-border bg-secondary py-2 text-xs font-medium text-foreground hover:bg-accent">
-            Cancelar
-          </button>
-          <button
-            type="button"
-            disabled={cleanSlot.length < 2}
-            onClick={() => { onConfirm(cleanSlot); onClose(); }}
-            className="rounded-xl bg-warning py-2 text-xs font-semibold text-primary-foreground transition hover:brightness-110 disabled:opacity-40"
-          >
-            Confirmar Estacionamento
-          </button>
+        <div className="grid shrink-0 grid-cols-2 gap-2">
+          <Button type="button" variant="secondary" size="sm" onClick={onClose} className="px-1">Cancelar</Button>
+          <Button type="button" size="sm" disabled={cleanSlot.length < 2} onClick={() => { onConfirm(cleanSlot); onClose(); }} className="bg-warning px-1 text-primary-foreground hover:bg-warning/90">Estacionar</Button>
         </div>
       </div>
-    </div>
+    </div>, document.body,
   );
 }
 
@@ -271,6 +247,9 @@ function FloatingCallBody({
         <p className="py-4 text-center text-xs text-muted-foreground">Nenhuma chamada ativa.</p>
       )}
 
+      {selected?.state === "active" && historyNumber(selected.peer) === SPY_LISTEN_CODE && (
+        <Button variant="outline" size="sm" aria-label="Alternar chamada em escuta" title="Enviar * ao Issabel para ouvir a próxima chamada" onClick={() => onAction({ type: "dtmf", digit: "*" })} className="w-full shrink-0 text-primary">* · Próxima chamada</Button>
+      )}
       <LastContactStrip
         info={state.lastContact}
         ownExt={state.ownExt}
@@ -326,6 +305,16 @@ export function CallWindowView() {
   }, []);
 
   const selected = st.calls.find((c) => c.id === st.selectedId) || st.calls[0];
+  useEffect(() => {
+    if (!isNative() || selected?.state !== "active" || historyNumber(selected.peer) !== SPY_LISTEN_CODE) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "*" || e.ctrlKey || e.metaKey || e.altKey || isEditableElement(e.target)) return;
+      e.preventDefault();
+      void nEmit("call-action", { type: "dtmf", digit: "*" } satisfies CallWindowAction);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selected?.state, selected?.peer]);
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-card">
       <TitleBar title={selected ? `Chamada · ${selected.peer}` : "Controle de chamadas"} maximize={false} />

@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { BellRing, Clock, Megaphone, MessageSquare, ParkingSquare, Phone, PhoneIncoming, RotateCcw, Send, Trash2, Trophy, Users, X } from "lucide-react";
-import { buildShiftRanking, formatDuration, formatRelativeAge, isPhysicalDndReason, pickupCode, type CloudPresence } from "@/lib/softphone";
+import { BellRing, Clock, Megaphone, MessageSquare, ParkingSquare, Phone, RotateCcw, Send, Trash2, Trophy, Users, X } from "lucide-react";
+import { buildShiftRanking, formatDuration, formatRelativeAge, isPhysicalDndReason, type CloudPresence } from "@/lib/softphone";
 import { INTERACTION_MAX_PAYLOAD, sendOperatorInteraction } from "@/lib/interactions";
 import type { LastContact } from "@/lib/cloud-extras";
 import { deactivateTeamNotice, NOTICE_MAX_CONDO_ID, NOTICE_MAX_MESSAGE, publishTeamNotice, type TeamNotice } from "@/lib/team-board";
@@ -41,7 +41,6 @@ export function OperatorPanelModal({
   onClose: () => void;
 }) {
   const colleagues = buildShiftRanking(cloudItems, now, aliases).filter((c) => c.ext !== ownExt);
-  const ringingColleagues = colleagues.filter((c) => c.state === "ringing");
   const [targetExt, setTargetExt] = useState(colleagues[0]?.ext || "");
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -122,31 +121,6 @@ export function OperatorPanelModal({
                       <X size={12} />
                     </button>
                   </div>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-
-        {ringingColleagues.length > 0 && (
-          <section className="space-y-1.5 rounded-xl border border-success/50 bg-success/10 p-2.5">
-            <p className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-success">
-              <PhoneIncoming size={11} /> Tocando agora — puxar direto
-            </p>
-            <ul className="space-y-1">
-              {ringingColleagues.map((c) => (
-                <li key={c.ext} className="flex items-center justify-between gap-2 rounded-lg bg-card/80 px-2 py-1.5">
-                  <span className="truncate text-xs font-medium text-foreground">
-                    {c.name} <span className="text-muted-foreground">({c.ext})</span>
-                  </span>
-                  <button
-                    disabled={!canCall}
-                    onClick={() => { const code = pickupCode(c.ext); if (code) { onCall(code); onClose(); } }}
-                    title={`Discar ${pickupCode(c.ext)} para atender esta chamada`}
-                    className="flex shrink-0 items-center gap-1 rounded-lg bg-success px-2.5 py-1 text-[10px] font-semibold text-success-foreground hover:brightness-110 disabled:opacity-40"
-                  >
-                    <PhoneIncoming size={10} /> Puxar ({pickupCode(c.ext)})
-                  </button>
                 </li>
               ))}
             </ul>

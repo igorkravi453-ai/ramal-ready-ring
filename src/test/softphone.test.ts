@@ -3,7 +3,7 @@ import { checkPin, parsePresence, settlePresence, pinChangeError, centralPinInpu
 import { formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, formatRelativeAge, freshCloud, resolveStationPresence, cloudFromRpc, cloudFromRealtime, mergeContactsWithCloud, orderContacts, moveStation, reorderStation, isPhysicalDndReason, findAwayOperators, buildShiftRanking, sanitizeDialPaste, callDurationAlert, matchCondoNotice, LONG_CALL_WARN_MS, LONG_CALL_CRIT_MS, HISTORY_LIMIT, CLOUD_TTL_MS, DND_OFF_CODE, type HistoryEntry, type CloudPresence } from "@/lib/softphone";
 import { parseInteraction, interactionSummary, QUICK_MESSAGES, QUICK_REACTIONS, INTERACTION_MAX_PAYLOAD } from "@/lib/interactions";
 import { isNoticeVisible, parseTeamNotice } from "@/lib/team-board";
-import { pickupCode, spyListenCode, spyWhisperCode, nextFreeParkSlot, classifyRingKind, formatSipFailure, PARK_CODE } from "@/lib/softphone";
+import { spyListenCode, spyWhisperCode, nextFreeParkSlot, classifyRingKind, formatSipFailure, PARK_CODE } from "@/lib/softphone";
 import { isParkedCallActive, parseParkedCall } from "@/lib/parked-calls";
 describe("app PIN", () => {
   it("factory PIN is 1234", () => expect(checkPin("1234")).toBe(true));
@@ -313,7 +313,7 @@ describe("regra de ausência da sala, ranking do plantão, mural de condomínio 
   });
 });
 
-describe("recursos Issabel v0.7.0: motivos SIP, puxada direcionada, supervisão, estacionamento e toque diferenciado", () => {
+describe("recursos Issabel v0.7.0: motivos SIP, supervisão, estacionamento e toque diferenciado", () => {
   it("traduz códigos SIP do Issabel mantendo português e termo técnico do MicroSIP", () => {
     expect(formatSipFailure(486)).toEqual({ code: 486, label: "Ramal ocupado (Busy Here)" });
     expect(formatSipFailure(480)).toEqual({ code: 480, label: "Ramal indisponível / offline (Temporarily Unavailable)" });
@@ -339,10 +339,13 @@ describe("recursos Issabel v0.7.0: motivos SIP, puxada direcionada, supervisão,
     expect(updated[0]?.failReason).toBe("Ramal ocupado (Busy Here)");
   });
 
-  it("gera códigos de puxada direcionada (**ramal) e supervisão (555/556 + ramal) sem incluir em último contato", () => {
-    expect(pickupCode("2105")).toBe("**2105");
-    expect(pickupCode("")).toBe("");
-    expect(spyListenCode("2102")).toBe("5552102");
+  it("escuta geral disca apenas 555, sem concatenar o ramal", () => {
+    expect(spyListenCode()).toBe("555");
+  });
+  it("exclui escuta 555 dos últimos atendimentos", () => {
+    expect(isTrackablePeer("555")).toBe(false);
+  });
+  it("preserva sussurro e exclui serviços dos últimos atendimentos", () => {
     expect(spyWhisperCode("2102")).toBe("5562102");
     expect(isTrackablePeer("**2105")).toBe(false);
     expect(isTrackablePeer("5552102")).toBe(false);

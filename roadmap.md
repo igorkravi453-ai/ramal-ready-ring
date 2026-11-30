@@ -29,8 +29,12 @@
   - [x] Destaque de ligações longas (5 min amarelo / 8 min vermelho) no monitoramento.
 - [x] Pacote v0.7.0 (recursos Issabel):
   - [x] Motivos de falha SIP do Issabel no visor e histórico (texto duplo PT + MicroSIP) com aviso sonoro de ocupado.
-  - [x] Puxar ligação direcionada (`**` + ramal) no Painel do Operador e no Monitoramento.
-  - [x] Supervisão direta por ramal (Escuta `555` + ramal e Sussurro `556` + ramal) no Painel do Supervisor.
+  - [x] Puxada direcionada removida dos painéis para preservar a fila do Issabel.
+  - [x] Escuta geral (`555`, alternância via DTMF `*`) e sussurro existente (`556` + ramal) no Painel do Supervisor.
   - [x] Estacionamento de chamadas (`70` com confirmação educativa) + aviso em tempo real das vagas (`71`..`79`) com resgate em 1 clique.
   - [x] Toque diferenciado para ramal interno (até 4 dígitos) vs. condomínio/externo (5+ dígitos) com teste nas Configurações.
-- [ ] Validar no .exe Windows com o Issabel real: transferência SIP REFER, DND durante chamada real, alerta na barra de tarefas e movimentação da janela nativa (bloqueado: Windows e rede interna do Igor indisponíveis neste ambiente).
+- [ ] Validar no .exe Windows com o Issabel real: escuta 555 e alternância *, transferência SIP REFER, DND durante chamada real, alerta na barra de tarefas e movimentação da janela nativa (bloqueado: Windows e rede interna do Igor indisponíveis neste ambiente).
+
+- [x] Ajustar Ouvir para discar apenas 555 e permitir alternar com * sem alterar Issabel.
+- [x] Remover puxada direcionada dos colegas, preservando resgate de estacionamento.
+- [x] Compactar confirmação de estacionamento para janela pequena.

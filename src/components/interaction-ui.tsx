@@ -1,5 +1,6 @@
+import { Button } from "@/components/ui/button";
 import { useState } from "react";
-import { AudioLines, BellRing, Check, Headphones, MessageSquare, Moon, Phone, PhoneIncoming, Send, X } from "lucide-react";
+import { AudioLines, BellRing, Check, Headphones, MessageSquare, Moon, Phone, Send, X } from "lucide-react";
 import {
   INTERACTION_MAX_PAYLOAD,
   QUICK_MESSAGES,
@@ -9,7 +10,7 @@ import {
   type InteractionKind,
   type OperatorInteraction,
 } from "@/lib/interactions";
-import { formatDuration, pickupCode, spyListenCode, spyWhisperCode, type AuditContact, type Presence } from "@/lib/softphone";
+import { formatDuration, spyListenCode, spyWhisperCode, type AuditContact, type Presence } from "@/lib/softphone";
 
 /** Banner compacto no topo do Softphone do operador para avisos/cutucadas/reações da supervisão. */
 export function OperatorAlertBanner({
@@ -155,26 +156,17 @@ export function InteractionModal({
           </button>
         </div>
 
-        {presence === "ringing" && (
-          <button
-            onClick={() => { const code = pickupCode(contact.ext); if (code) { onCall(code); onClose(); } }}
-            className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-success py-2 text-xs font-semibold text-success-foreground transition hover:brightness-110"
-          >
-            <PhoneIncoming size={14} /> Puxar ligação ({pickupCode(contact.ext)})
-          </button>
-        )}
-
         {presence === "busy" && contact.ext !== senderExt && (
           <div className="space-y-1.5 rounded-xl border border-primary/30 bg-primary/10 p-2.5">
             <p className="text-[10px] font-semibold uppercase tracking-wider text-primary">Supervisão da chamada</p>
             <div className="grid grid-cols-2 gap-1.5">
-              <button
-                onClick={() => { const code = spyListenCode(contact.ext); if (code) { onCall(code); onClose(); } }}
-                title={`Discar ${spyListenCode(contact.ext)} — escuta silenciosa`}
+              <Button variant="ghost" size="sm"
+                onClick={() => { const code = spyListenCode(); if (code) { onCall(code); onClose(); } }}
+                title="Escuta geral (555); * alterna chamadas — não seleciona este ramal"
                 className="flex items-center justify-center gap-1.5 rounded-lg border border-primary/40 bg-card px-2 py-1.5 text-[11px] font-semibold text-foreground hover:bg-primary/20"
               >
-                <Headphones size={13} className="text-primary" /> Ouvir ({spyListenCode(contact.ext)})
-              </button>
+                <Headphones size={13} className="text-primary" /> Ouvir ({spyListenCode()})
+              </Button>
               <button
                 onClick={() => { const code = spyWhisperCode(contact.ext); if (code) { onCall(code); onClose(); } }}
                 title={`Discar ${spyWhisperCode(contact.ext)} — falar só com o operador`}

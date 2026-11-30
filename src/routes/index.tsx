@@ -477,6 +477,7 @@ function Softphone() {
     else if (a.type === "hold") holdCall(a.id);
     else if (a.type === "resume") resumeCall(a.id);
     else if (a.type === "mute") toggleMute();
+    else if (a.type === "dtmf") sendCallDigit(a.digit);
     else if (a.type === "dial") void call(a.target);
     else if (a.type === "transfer") void transferCall(a.id, a.target, a.replaceId);
     else if (a.type === "park") void parkCall(a.id, a.slot);
@@ -667,9 +668,19 @@ function Softphone() {
     const s = selectedId ? sessionsRef.current[selectedId] : null; if (!s) return;
     muted ? s.unmute() : s.mute(); setMuted(!muted);
   }
+  function sendCallDigit(digit: string): boolean {
+    if (!/^[0-9*#]$/.test(digit)) return false;
+    const active = callsRef.current.find((c) => c.id === selectedIdRef.current && c.state === "active");
+    if (!active) return false;
+    if (native) void nInvoke("sip_dtmf", { digit }).catch((e) => setLog(String(e)));
+    else sessionsRef.current[active.id]?.sendDTMF(digit);
+    return true;
+  }
+  const sendDigitRef = useRef(sendCallDigit);
+  sendDigitRef.current = sendCallDigit;
   function press(k: string) {
     keyTone(k, volume);
-    setNumber((n) => (n + k).slice(0, 32));
+    if (!sendCallDigit(k)) setNumber((n) => (n + k).slice(0, 32));
   }
 
   const modalOpen = showCfg || showHistory || showCentralPin || showOpPanel || showTransfer || showPark || newC || pinFor !== null || askReason || emergency;
@@ -698,7 +709,7 @@ function Softphone() {
         e.preventDefault();
         if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur();
         keyTone(cmd.value, volumeRef.current);
-        setNumber((n) => (n + cmd.value).slice(0, 32));
+        if (!sendDigitRef.current(cmd.value)) setNumber((n) => (n + cmd.value).slice(0, 32));
       } else if (cmd.action === "backspace") {
         if (!numberRef.current) return;
         e.preventDefault();

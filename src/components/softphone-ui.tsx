@@ -1,6 +1,7 @@
+import { Button } from "@/components/ui/button";
 import { useEffect, useState } from "react";
-import { Plus, Trash2, X, Minus, Square, MessageSquare, MessageSquareOff, Megaphone, ArrowUpDown, ChevronLeft, ChevronRight, Pencil, KeyRound, AlertTriangle, Check, Headphones, AudioLines, PhoneIncoming, ParkingSquare, Phone } from "lucide-react";
-import { callDurationAlert, formatDuration, freshCloud, isPhysicalDndReason, mergeContactsWithCloud, moveStation, orderContacts, pickupCode, reorderStation, resolveStationPresence, spyListenCode, spyWhisperCode, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
+import { Plus, Trash2, X, Minus, Square, MessageSquare, MessageSquareOff, Megaphone, ArrowUpDown, ChevronLeft, ChevronRight, Pencil, KeyRound, AlertTriangle, Check, Headphones, AudioLines, ParkingSquare, Phone } from "lucide-react";
+import { callDurationAlert, formatDuration, freshCloud, isPhysicalDndReason, mergeContactsWithCloud, moveStation, orderContacts, reorderStation, resolveStationPresence, spyListenCode, spyWhisperCode, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
 import { useCloudPresenceMonitor } from "@/lib/cloud-presence";
 import { useSupervisorAlerts } from "@/lib/cloud-extras";
 import { useSupervisorInteractions } from "@/lib/interactions";
@@ -236,28 +237,16 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
             )}
           </div>
         )}
-        {!isEditing && !organizing && st === "ringing" && (
-          <div className="mt-1.5 flex items-center border-t border-warning/30 pt-1">
-            <button
-              aria-label={`Puxar ligação de ${displayName}`}
-              title={`Puxar ligação (${pickupCode(c.ext)})`}
-              onClick={() => { const code = pickupCode(c.ext); if (code) onCall(code); }}
-              className="flex w-full items-center justify-center gap-1 rounded-md bg-success py-0.5 text-[10px] font-semibold text-success-foreground hover:brightness-110"
-            >
-              <PhoneIncoming size={10} /> Puxar ({pickupCode(c.ext)})
-            </button>
-          </div>
-        )}
         {!isEditing && !organizing && st === "busy" && c.ext !== senderExt && (
           <div className="mt-1.5 grid grid-cols-2 gap-1 border-t border-primary/20 pt-1">
-            <button
-              aria-label={`Ouvir ${displayName}`}
-              title={`Escuta silenciosa (${spyListenCode(c.ext)})`}
-              onClick={() => { const code = spyListenCode(c.ext); if (code) onCall(code); }}
+            <Button variant="ghost" size="sm"
+              aria-label="Ouvir chamadas (555)"
+              title="Escuta geral (555); * alterna chamadas — não seleciona este ramal"
+              onClick={() => { const code = spyListenCode(); if (code) onCall(code); }}
               className="flex items-center justify-center gap-1 rounded-md bg-primary/15 py-0.5 text-[10px] font-semibold text-primary hover:bg-primary/25"
             >
               <Headphones size={10} /> Ouvir
-            </button>
+            </Button>
             <button
               aria-label={`Sussurrar para ${displayName}`}
               title={`Sussurrar para o operador (${spyWhisperCode(c.ext)})`}
