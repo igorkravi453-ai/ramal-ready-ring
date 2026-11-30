@@ -110,6 +110,45 @@ export type Database = {
         }
         Relationships: []
       }
+      parked_calls: {
+        Row: {
+          active: boolean
+          created_at: string
+          expires_at: string
+          id: string
+          parked_by_ext: string
+          parked_by_name: string
+          peer: string
+          picked_up_at: string | null
+          picked_up_by: string | null
+          slot: string
+        }
+        Insert: {
+          active?: boolean
+          created_at?: string
+          expires_at?: string
+          id?: string
+          parked_by_ext?: string
+          parked_by_name?: string
+          peer?: string
+          picked_up_at?: string | null
+          picked_up_by?: string | null
+          slot: string
+        }
+        Update: {
+          active?: boolean
+          created_at?: string
+          expires_at?: string
+          id?: string
+          parked_by_ext?: string
+          parked_by_name?: string
+          peer?: string
+          picked_up_at?: string | null
+          picked_up_by?: string | null
+          slot?: string
+        }
+        Relationships: []
+      }
       supervisor_alerts: {
         Row: {
           created_at: string

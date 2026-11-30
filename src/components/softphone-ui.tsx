@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { Plus, Trash2, X, Minus, Square, MessageSquare, MessageSquareOff, Megaphone, ArrowUpDown, ChevronLeft, ChevronRight, Pencil, KeyRound, AlertTriangle, Check } from "lucide-react";
-import { callDurationAlert, formatDuration, freshCloud, isPhysicalDndReason, mergeContactsWithCloud, moveStation, orderContacts, reorderStation, resolveStationPresence, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
+import { Plus, Trash2, X, Minus, Square, MessageSquare, MessageSquareOff, Megaphone, ArrowUpDown, ChevronLeft, ChevronRight, Pencil, KeyRound, AlertTriangle, Check, Headphones, AudioLines, PhoneIncoming, ParkingSquare, Phone } from "lucide-react";
+import { callDurationAlert, formatDuration, freshCloud, isPhysicalDndReason, mergeContactsWithCloud, moveStation, orderContacts, pickupCode, reorderStation, resolveStationPresence, spyListenCode, spyWhisperCode, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
 import { useCloudPresenceMonitor } from "@/lib/cloud-presence";
 import { useSupervisorAlerts } from "@/lib/cloud-extras";
 import { useSupervisorInteractions } from "@/lib/interactions";
 import { setOperatorMessagingEnabled, useTeamNotices, useTeamSettings } from "@/lib/team-board";
+import { claimParkedCall, isParkedCallActive, useParkedCalls } from "@/lib/parked-calls";
 import { InteractionModal } from "@/components/interaction-ui";
 import { NoticeBoardModal } from "@/components/operator-panel";
 import { CentralPinModal } from "@/components/pin-modal";
@@ -73,6 +74,7 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
   const latestInteractions = useSupervisorInteractions(true);
   const supAlerts = useSupervisorAlerts(true);
   const teamNotices = useTeamNotices(true);
+  const parkedCalls = useParkedCalls(true).filter((item) => isParkedCallActive(item, now));
   const { messagingEnabled } = useTeamSettings(true);
   const counts = presenceCounts(contacts, pres);
   const p = (c: Contact): Presence => c.blf ? pres[c.ext] || "unknown" : "unknown";
@@ -211,7 +213,7 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
           </button>
         )}
         {!isEditing && (
-          <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
+          <div className="absolute right-1 top-1.5 flex items-center gap-0.5">
             {organizing ? (
               <>
                 <button aria-label={`Mover ${displayName} para trás`} disabled={idx <= 0} onClick={() => onOrderChange?.(moveStation(stationOrder, visibleExts, c.ext, -1))} className="rounded p-1 text-foreground hover:bg-primary/20 disabled:opacity-25"><ChevronLeft size={12} /></button>
@@ -219,8 +221,8 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
               </>
             ) : (
               <>
-                {onRename && <button aria-label={`Renomear ${displayName}`} title="Renomear estação" onClick={() => startEdit(c, displayName)} className="rounded-full p-1 text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-100"><Pencil size={10} /></button>}
-                {!c.auto && <button aria-label={`Remover ${displayName}`} onClick={() => onRemove(c.id)} className="rounded-full p-1 text-muted-foreground opacity-0 hover:text-destructive group-hover:opacity-100"><Trash2 size={11} /></button>}
+                {onRename && <button aria-label={`Renomear ${displayName}`} title="Renomear estação" onClick={() => startEdit(c, displayName)} className="hidden rounded-full p-1 text-muted-foreground hover:text-foreground group-hover:flex"><Pencil size={10} /></button>}
+                {!c.auto && <button aria-label={`Remover ${displayName}`} onClick={() => onRemove(c.id)} className="hidden rounded-full p-1 text-muted-foreground hover:text-destructive group-hover:flex"><Trash2 size={11} /></button>}
                 <button
                   aria-label={`Interagir com ${displayName}`}
                   title="Cutucar, reagir, enviar mensagem ou encerrar DND"
@@ -232,6 +234,38 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
                 </button>
               </>
             )}
+          </div>
+        )}
+        {!isEditing && !organizing && st === "ringing" && (
+          <div className="mt-1.5 flex items-center border-t border-warning/30 pt-1">
+            <button
+              aria-label={`Puxar ligação de ${displayName}`}
+              title={`Puxar ligação (${pickupCode(c.ext)})`}
+              onClick={() => { const code = pickupCode(c.ext); if (code) onCall(code); }}
+              className="flex w-full items-center justify-center gap-1 rounded-md bg-success py-0.5 text-[10px] font-semibold text-success-foreground hover:brightness-110"
+            >
+              <PhoneIncoming size={10} /> Puxar ({pickupCode(c.ext)})
+            </button>
+          </div>
+        )}
+        {!isEditing && !organizing && st === "busy" && c.ext !== senderExt && (
+          <div className="mt-1.5 grid grid-cols-2 gap-1 border-t border-primary/20 pt-1">
+            <button
+              aria-label={`Ouvir ${displayName}`}
+              title={`Escuta silenciosa (${spyListenCode(c.ext)})`}
+              onClick={() => { const code = spyListenCode(c.ext); if (code) onCall(code); }}
+              className="flex items-center justify-center gap-1 rounded-md bg-primary/15 py-0.5 text-[10px] font-semibold text-primary hover:bg-primary/25"
+            >
+              <Headphones size={10} /> Ouvir
+            </button>
+            <button
+              aria-label={`Sussurrar para ${displayName}`}
+              title={`Sussurrar para o operador (${spyWhisperCode(c.ext)})`}
+              onClick={() => { const code = spyWhisperCode(c.ext); if (code) onCall(code); }}
+              className="flex items-center justify-center gap-1 rounded-md bg-warning/15 py-0.5 text-[10px] font-semibold text-warning hover:bg-warning/25"
+            >
+              <AudioLines size={10} /> Sussurrar
+            </button>
           </div>
         )}
       </li>
@@ -287,6 +321,31 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
                 </span>
               </span>
               <button onClick={() => supAlerts.dismiss(a.id)} className="shrink-0 rounded bg-background/80 px-1.5 py-0.5 text-[10px] font-semibold text-foreground hover:bg-background">OK</button>
+            </div>
+          ))}
+        </div>
+      )}
+      {parkedCalls.length > 0 && (
+        <div className="mt-1.5 space-y-1">
+          {parkedCalls.slice(0, 2).map((pk) => (
+            <div key={pk.id} role="status" className="flex items-center justify-between gap-2 rounded-lg border border-warning/70 bg-warning/15 px-2.5 py-1 text-[11px] text-warning">
+              <span className="flex min-w-0 items-center gap-1.5 truncate font-medium">
+                <ParkingSquare size={12} className="shrink-0" />
+                <span className="truncate">
+                  Vaga <b>{pk.slot}</b>{pk.peer ? ` · ${pk.peer}` : ""} · por {pk.parkedByName || pk.parkedByExt} ({formatDuration(now - pk.createdAt)})
+                </span>
+              </span>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  onClick={() => { onCall(pk.slot); void claimParkedCall(pk.id, senderName || senderExt || "Supervisão"); }}
+                  className="flex items-center gap-1 rounded bg-warning px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground hover:brightness-110"
+                >
+                  <Phone size={10} /> Puxar {pk.slot}
+                </button>
+                <button aria-label={`Limpar vaga ${pk.slot}`} onClick={() => void claimParkedCall(pk.id, senderName || senderExt || "Supervisão")} className="rounded p-0.5 text-muted-foreground hover:text-foreground">
+                  <X size={11} />
+                </button>
+              </div>
             </div>
           ))}
         </div>

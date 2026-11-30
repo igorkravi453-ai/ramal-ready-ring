@@ -3,6 +3,8 @@ import { checkPin, parsePresence, settlePresence, pinChangeError, centralPinInpu
 import { formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, formatRelativeAge, freshCloud, resolveStationPresence, cloudFromRpc, cloudFromRealtime, mergeContactsWithCloud, orderContacts, moveStation, reorderStation, isPhysicalDndReason, findAwayOperators, buildShiftRanking, sanitizeDialPaste, callDurationAlert, matchCondoNotice, LONG_CALL_WARN_MS, LONG_CALL_CRIT_MS, HISTORY_LIMIT, CLOUD_TTL_MS, DND_OFF_CODE, type HistoryEntry, type CloudPresence } from "@/lib/softphone";
 import { parseInteraction, interactionSummary, QUICK_MESSAGES, QUICK_REACTIONS, INTERACTION_MAX_PAYLOAD } from "@/lib/interactions";
 import { isNoticeVisible, parseTeamNotice } from "@/lib/team-board";
+import { pickupCode, spyListenCode, spyWhisperCode, nextFreeParkSlot, classifyRingKind, formatSipFailure, PARK_CODE } from "@/lib/softphone";
+import { isParkedCallActive, parseParkedCall } from "@/lib/parked-calls";
 describe("app PIN", () => {
   it("factory PIN is 1234", () => expect(checkPin("1234")).toBe(true));
   it("rejects other PINs", () => expect(checkPin("0000")).toBe(false));
@@ -308,5 +310,73 @@ describe("regra de ausência da sala, ranking do plantão, mural de condomínio 
     expect(parsed?.condoId).toBe("180");
     expect(parsed && isNoticeVisible(parsed, Date.parse("2026-11-27T10:00:00.000Z"))).toBe(true);
     expect(parsed && isNoticeVisible(parsed, Date.parse("2026-11-27T11:00:00.000Z"))).toBe(false);
+  });
+});
+
+describe("recursos Issabel v0.7.0: motivos SIP, puxada direcionada, supervisão, estacionamento e toque diferenciado", () => {
+  it("traduz códigos SIP do Issabel mantendo português e termo técnico do MicroSIP", () => {
+    expect(formatSipFailure(486)).toEqual({ code: 486, label: "Ramal ocupado (Busy Here)" });
+    expect(formatSipFailure(480)).toEqual({ code: 480, label: "Ramal indisponível / offline (Temporarily Unavailable)" });
+    expect(formatSipFailure(404)).toEqual({ code: 404, label: "Número não encontrado (Not Found)" });
+    expect(formatSipFailure(403)).toEqual({ code: 403, label: "Ligação não permitida (Forbidden)" });
+    expect(formatSipFailure(503)).toEqual({ code: 503, label: "Serviço indisponível / Tronco cheio (Service Unavailable)" });
+    expect(formatSipFailure(603)).toEqual({ code: 603, label: "Chamada recusada (Decline)" });
+    expect(formatSipFailure(487)).toEqual({ code: 487, label: "Chamada cancelada / Sem resposta (Request Terminated)" });
+    expect(formatSipFailure(488)).toEqual({ code: 488, label: "Áudio incompatível (Not Acceptable Here)" });
+    expect(formatSipFailure(500, "Server Internal Error")).toEqual({ code: 500, label: "Chamada recusada (500 Server Internal Error)" });
+    expect(formatSipFailure(null, "Busy")).toEqual({ code: 486, label: "Ramal ocupado (Busy Here)" });
+    expect(formatSipFailure("missed")).toBeNull();
+    expect(formatSipFailure(200)).toBeNull();
+  });
+
+  it("grava motivo de falha no histórico de chamadas sem afetar chamadas concluídas", () => {
+    const list: HistoryEntry[] = [
+      { id: "h1", callId: "c1", peer: "180402", direction: "outgoing", startedAt: 100, connectedAt: null, endedAt: null },
+    ];
+    const updated = finishHistory(list, "c1", 250, formatSipFailure(486));
+    expect(updated[0]?.endedAt).toBe(250);
+    expect(updated[0]?.failCode).toBe(486);
+    expect(updated[0]?.failReason).toBe("Ramal ocupado (Busy Here)");
+  });
+
+  it("gera códigos de puxada direcionada (**ramal) e supervisão (555/556 + ramal) sem incluir em último contato", () => {
+    expect(pickupCode("2105")).toBe("**2105");
+    expect(pickupCode("")).toBe("");
+    expect(spyListenCode("2102")).toBe("5552102");
+    expect(spyWhisperCode("2102")).toBe("5562102");
+    expect(isTrackablePeer("**2105")).toBe(false);
+    expect(isTrackablePeer("5552102")).toBe(false);
+    expect(isTrackablePeer("5562102")).toBe(false);
+    expect(isTrackablePeer(PARK_CODE)).toBe(false);
+    expect(isTrackablePeer("71")).toBe(false);
+    expect(isTrackablePeer("180402")).toBe(true);
+  });
+
+  it("escolhe próxima vaga livre de estacionamento (71..79) e valida expiração do registro", () => {
+    expect(nextFreeParkSlot([])).toBe("71");
+    expect(nextFreeParkSlot(["71"])).toBe("72");
+    expect(nextFreeParkSlot(["71", "72"])).toBe("73");
+    const parsed = parseParkedCall({
+      id: "pk-1",
+      slot: "71",
+      peer: "180402",
+      parked_by_ext: "2102",
+      parked_by_name: "Igor",
+      active: true,
+      created_at: "2026-11-30T12:00:00.000Z",
+      expires_at: "2026-11-30T12:05:00.000Z",
+    });
+    expect(parsed?.slot).toBe("71");
+    expect(parsed && isParkedCallActive(parsed, Date.parse("2026-11-30T12:02:00.000Z"))).toBe(true);
+    expect(parsed && isParkedCallActive(parsed, Date.parse("2026-11-30T12:05:00.000Z"))).toBe(false);
+  });
+
+  it("diferencia toque interno (ramais até 4 dígitos) de chamada de condomínio/externa (5+ dígitos)", () => {
+    expect(classifyRingKind("2102")).toBe("internal");
+    expect(classifyRingKind("Supervisor (2105)")).toBe("internal");
+    expect(classifyRingKind("180402")).toBe("external");
+    expect(classifyRingKind("Cond 180 (180402)")).toBe("external");
+    expect(classifyRingKind("11987654321")).toBe("external");
+    expect(classifyRingKind("Desconhecido")).toBe("external");
   });
 });

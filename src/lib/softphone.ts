@@ -4,6 +4,78 @@ export const DND_ON_CODE = "*78";
 export const DND_OFF_CODE = "*79";
 /** Liberação de emergência das portas (faciais cadastrados). */
 export const EMERGENCY_CODE = "*2";
+/** Códigos de serviço Issabel/Asterisk: puxada direcionada, supervisão ChanSpy e estacionamento. */
+export const PICKUP_PREFIX = "**";
+export const SPY_LISTEN_PREFIX = "555";
+export const SPY_WHISPER_PREFIX = "556";
+export const PARK_CODE = "70";
+export const PARK_SLOTS = ["71", "72", "73", "74", "75", "76", "77", "78", "79"] as const;
+export const PARK_TTL_MS = 5 * 60_000;
+
+function cleanDigits(value: string): string {
+  return value.replace(/[^0-9]/g, "").slice(0, 16);
+}
+export function pickupCode(ext: string): string {
+  const clean = cleanDigits(ext);
+  return clean ? `${PICKUP_PREFIX}${clean}` : "";
+}
+export function spyListenCode(ext: string): string {
+  const clean = cleanDigits(ext);
+  return clean ? `${SPY_LISTEN_PREFIX}${clean}` : "";
+}
+export function spyWhisperCode(ext: string): string {
+  const clean = cleanDigits(ext);
+  return clean ? `${SPY_WHISPER_PREFIX}${clean}` : "";
+}
+export function nextFreeParkSlot(occupiedSlots: string[]): string {
+  const used = new Set(occupiedSlots.map((s) => s.trim()));
+  return PARK_SLOTS.find((slot) => !used.has(slot)) ?? PARK_SLOTS[0];
+}
+
+export type RingKind = "internal" | "external";
+/** Ramais internos curtos (até 4 dígitos) tocam diferente de chamadas de condomínio/externas (5+ dígitos). */
+export function classifyRingKind(peer: string): RingKind {
+  const digits = historyNumber(peer).replace(/[^0-9]/g, "");
+  return digits.length >= 1 && digits.length <= 4 ? "internal" : "external";
+}
+
+export type SipFailureInfo = { code?: number; label: string };
+const SIP_FAILURE_LABELS: Record<number, string> = {
+  403: "Ligação não permitida (Forbidden)",
+  404: "Número não encontrado (Not Found)",
+  408: "Tempo esgotado sem resposta (Request Timeout)",
+  480: "Ramal indisponível / offline (Temporarily Unavailable)",
+  484: "Número incompleto (Address Incomplete)",
+  486: "Ramal ocupado (Busy Here)",
+  487: "Chamada cancelada / Sem resposta (Request Terminated)",
+  488: "Áudio incompatível (Not Acceptable Here)",
+  503: "Serviço indisponível / Tronco cheio (Service Unavailable)",
+  603: "Chamada recusada (Decline)",
+};
+/** Traduz códigos SIP do Issabel (ou causas WebRTC/JsSIP) para português + termo técnico do MicroSIP. */
+export function formatSipFailure(rawCode?: number | string | null, rawPhrase?: string | null): SipFailureInfo | null {
+  if (rawCode === "missed" || rawCode === null || rawCode === undefined) {
+    const p = (rawPhrase || "").trim();
+    if (!p) return null;
+    const lower = p.toLowerCase();
+    if (lower.includes("busy")) return { code: 486, label: SIP_FAILURE_LABELS[486]! };
+    if (lower.includes("unavailable") && lower.includes("service")) return { code: 503, label: SIP_FAILURE_LABELS[503]! };
+    if (lower.includes("unavailable")) return { code: 480, label: SIP_FAILURE_LABELS[480]! };
+    if (lower.includes("not found")) return { code: 404, label: SIP_FAILURE_LABELS[404]! };
+    if (lower.includes("forbidden") || lower.includes("rejected")) return { code: 403, label: SIP_FAILURE_LABELS[403]! };
+    if (lower.includes("declin")) return { code: 603, label: SIP_FAILURE_LABELS[603]! };
+    if (lower.includes("timeout")) return { code: 408, label: SIP_FAILURE_LABELS[408]! };
+    if (lower.includes("cancel") || lower.includes("terminated")) return { code: 487, label: SIP_FAILURE_LABELS[487]! };
+    return null;
+  }
+  const code = typeof rawCode === "number" ? rawCode : Number(rawCode);
+  if (!Number.isFinite(code) || code < 400) return null;
+  const known = SIP_FAILURE_LABELS[code];
+  if (known) return { code, label: known };
+  const phrase = (rawPhrase || "").trim();
+  return { code, label: phrase ? `Chamada recusada (${code} ${phrase})` : `Chamada recusada (SIP ${code})` };
+}
+
 export const DND_REASONS = ["Atendimento", "Água", "Alimentação", "Banheiro", "Descanso"] as const;
 /** Saídas físicas da sala contam para a regra de 1 operador fora por vez (destaque laranja). */
 export const PHYSICAL_DND_REASONS = ["Banheiro", "Água", "Alimentação"] as const;
@@ -133,6 +205,8 @@ export type HistoryEntry = {
   startedAt: number;
   connectedAt: number | null;
   endedAt: number | null;
+  failCode?: number;
+  failReason?: string;
 };
 export function addHistory(list: HistoryEntry[], entry: HistoryEntry): HistoryEntry[] {
   return [entry, ...list.filter((item) => item.callId !== entry.callId)].slice(0, HISTORY_LIMIT);
@@ -140,8 +214,21 @@ export function addHistory(list: HistoryEntry[], entry: HistoryEntry): HistoryEn
 export function connectHistory(list: HistoryEntry[], callId: string, connectedAt: number): HistoryEntry[] {
   return list.map((item) => item.callId === callId && item.connectedAt === null ? { ...item, connectedAt } : item);
 }
-export function finishHistory(list: HistoryEntry[], callId: string, endedAt: number): HistoryEntry[] {
-  return list.map((item) => item.callId === callId && item.endedAt === null ? { ...item, endedAt } : item);
+export function finishHistory(
+  list: HistoryEntry[],
+  callId: string,
+  endedAt: number,
+  fail?: SipFailureInfo | null,
+): HistoryEntry[] {
+  return list.map((item) => {
+    if (item.callId !== callId || item.endedAt !== null) return item;
+    return {
+      ...item,
+      endedAt,
+      ...(fail?.code !== undefined ? { failCode: fail.code } : {}),
+      ...(fail?.label ? { failReason: fail.label } : {}),
+    };
+  });
 }
 /** Chamada recebida pode trazer "Nome (2102)"; a rediscagem usa somente o destino SIP. */
 export function historyNumber(peer: string): string {
@@ -163,7 +250,11 @@ export function filterHistory(list: HistoryEntry[], query: string): HistoryEntry
 /** Códigos de serviço (*78, *79, *2) não entram no último atendimento por destino. */
 export function isTrackablePeer(peer: string): boolean {
   const num = historyNumber(peer);
-  return num.length >= 2 && num !== DND_ON_CODE && num !== DND_OFF_CODE && num !== EMERGENCY_CODE && !num.startsWith("*");
+  if (num.length < 2) return false;
+  if (num === DND_ON_CODE || num === DND_OFF_CODE || num === EMERGENCY_CODE || num.startsWith("*")) return false;
+  if (num === PARK_CODE || /^7[1-9]$/.test(num)) return false;
+  if (/^(555|556)\d{3,}$/.test(num)) return false;
+  return true;
 }
 
 /** Formata tempo decorrido de forma curta para o aviso de último atendimento. */
@@ -179,7 +270,7 @@ export function formatRelativeAge(ageMs: number): string {
 }
 
 /** Auditoria ao vivo via Lovable Cloud (HTTPS / Realtime). */
-export const APP_VERSION = "0.6.0";
+export const APP_VERSION = "0.7.0";
 export const CLOUD_HEARTBEAT_MS = 20_000;
 export const CLOUD_TTL_MS = 50_000;
 const PRESENCE_STATES: readonly Presence[] = ["unknown", "offline", "idle", "ringing", "busy", "dnd"];

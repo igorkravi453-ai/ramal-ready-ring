@@ -416,9 +416,10 @@ impl Engine {
                 } else {
                     let svc = c.service;
                     let peer = c.peer.clone();
+                    let phrase = m.start.splitn(3, ' ').nth(2).unwrap_or("").trim().to_string();
                     i.calls.remove(&req.call_id);
                     if i.active_call.as_deref() == Some(req.call_id.as_str()) { i.active_call = None; }
-                    if !svc { (self.emit)("sip-call", json!({"id": req.call_id, "state": "ended", "peer": peer, "reason": code})); }
+                    if !svc { (self.emit)("sip-call", json!({"id": req.call_id, "state": "ended", "peer": peer, "reason": code, "reasonPhrase": phrase})); }
                 }
             }
             "REFER" => {

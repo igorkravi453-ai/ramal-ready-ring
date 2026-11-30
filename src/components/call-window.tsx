@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { BellRing, Clock, Mic, MicOff, Pause, Phone, PhoneForwarded, PhoneOff, Play, Plus, X } from "lucide-react";
-import { formatDuration, formatRelativeAge } from "@/lib/softphone";
+import { BellRing, Clock, Mic, MicOff, ParkingSquare, Pause, Phone, PhoneForwarded, PhoneOff, Play, Plus, X } from "lucide-react";
+import { formatDuration, formatRelativeAge, nextFreeParkSlot, PARK_CODE } from "@/lib/softphone";
 import type { LastContact } from "@/lib/cloud-extras";
 import { isNative, nEmit, nListen, setOnTop } from "@/lib/native-sip";
 import { TitleBar } from "@/components/softphone-ui";
@@ -25,6 +25,7 @@ export type CallWindowState = {
   lastContact: LastContact | null;
   condoNotice?: { id: string; condoId: string; message: string } | null;
   colleagues?: { ext: string; name: string }[];
+  occupiedParkSlots?: string[];
   onTop: boolean;
 };
 
@@ -35,7 +36,80 @@ export type CallWindowAction =
   | { type: "resume"; id: string }
   | { type: "mute" }
   | { type: "dial"; target: string }
-  | { type: "transfer"; id: string; target: string; replaceId?: string };
+  | { type: "transfer"; id: string; target: string; replaceId?: string }
+  | { type: "park"; id: string; slot: string };
+
+/** Modal de confirmação didática antes de estacionar uma chamada na central (ramal 70). */
+export function ParkCallModal({
+  peer,
+  occupiedSlots = [],
+  onConfirm,
+  onClose,
+}: {
+  peer: string;
+  occupiedSlots?: string[];
+  onConfirm: (slot: string) => void;
+  onClose: () => void;
+}) {
+  const [slot, setSlot] = useState(() => nextFreeParkSlot(occupiedSlots));
+  const cleanSlot = slot.replace(/[^0-9]/g, "");
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-3 backdrop-blur-sm">
+      <div className="w-full max-w-sm space-y-3 rounded-2xl border border-warning/50 bg-card p-4 shadow-xl">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="flex items-center gap-1.5 font-display text-sm font-semibold text-foreground">
+            <ParkingSquare size={16} className="text-warning" /> Estacionar chamada na central?
+          </h2>
+          <button aria-label="Fechar estacionamento" onClick={onClose} className="text-muted-foreground hover:text-foreground">
+            <X size={16} />
+          </button>
+        </div>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          A ligação com <b className="text-foreground">{peer}</b> será transferida para a vaga de espera do Issabel (ramal <b className="text-warning">{PARK_CODE}</b>), liberando seu ramal imediatamente para outro atendimento. A central aloca automaticamente uma vaga (geralmente <b className="text-foreground">71, 72 ou 73</b>).
+        </p>
+        <div className="space-y-1.5 rounded-xl border border-border bg-secondary/40 p-2.5">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Vaga para avisar a equipe no painel</p>
+          <div className="flex items-center gap-1.5">
+            {["71", "72", "73"].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setSlot(preset)}
+                className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${cleanSlot === preset ? "border-warning bg-warning/20 text-warning" : "border-border bg-card text-muted-foreground hover:text-foreground"}`}
+              >
+                Vaga {preset}
+              </button>
+            ))}
+            <input
+              value={slot}
+              maxLength={4}
+              onChange={(e) => setSlot(e.target.value.replace(/[^0-9]/g, ""))}
+              aria-label="Número da vaga de estacionamento"
+              placeholder="71"
+              className="w-16 rounded-lg border border-input bg-background px-2 py-1 text-center font-display text-xs text-foreground outline-none focus:border-warning"
+            />
+          </div>
+          <p className="text-[10px] text-muted-foreground">
+            Qualquer colega poderá clicar em <b>Puxar Vaga {cleanSlot || "71"}</b> no Painel do Operador para atender.
+          </p>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <button type="button" onClick={onClose} className="rounded-xl border border-border bg-secondary py-2 text-xs font-medium text-foreground hover:bg-accent">
+            Cancelar
+          </button>
+          <button
+            type="button"
+            disabled={cleanSlot.length < 2}
+            onClick={() => { onConfirm(cleanSlot); onClose(); }}
+            className="rounded-xl bg-warning py-2 text-xs font-semibold text-primary-foreground transition hover:brightness-110 disabled:opacity-40"
+          >
+            Confirmar Estacionamento
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 /** Faixa discreta informando quem falou por último com o número/apartamento atual. */
 export function LastContactStrip({
@@ -90,6 +164,7 @@ function FloatingCallBody({
   const [newDial, setNewDial] = useState(false);
   const [target, setTarget] = useState("");
   const [showTransfer, setShowTransfer] = useState(false);
+  const [showPark, setShowPark] = useState(false);
   const selected = state.calls.find((c) => c.id === state.selectedId) || state.calls[0] || null;
   const callState = selected?.state || null;
 
@@ -177,6 +252,11 @@ function FloatingCallBody({
                 <PhoneForwarded size={14} />
               </button>
             )}
+            {(callState === "active" || callState === "held") && (
+              <button aria-label="Estacionar" title="Estacionar chamada na central (ramal 70)" onClick={() => setShowPark(true)} className="rounded-full bg-warning/15 p-2 text-warning hover:bg-warning/25">
+                <ParkingSquare size={14} />
+              </button>
+            )}
             {callState === "ringing" ? (
               <>
                 <button aria-label="Atender" onClick={() => onAction({ type: "answer", id: selected.id })} className="flex h-8 w-8 items-center justify-center rounded-full bg-success text-success-foreground"><Phone size={15} /></button>
@@ -205,6 +285,14 @@ function FloatingCallBody({
           {...(state.colleagues ? { colleagues: state.colleagues } : {})}
           onTransfer={(id, t, replaceId) => onAction({ type: "transfer", id, target: t, ...(replaceId ? { replaceId } : {}) })}
           onClose={() => setShowTransfer(false)}
+        />
+      )}
+      {showPark && selected && (
+        <ParkCallModal
+          peer={selected.peer}
+          {...(state.occupiedParkSlots ? { occupiedSlots: state.occupiedParkSlots } : {})}
+          onConfirm={(slot) => onAction({ type: "park", id: selected.id, slot })}
+          onClose={() => setShowPark(false)}
         />
       )}
     </div>

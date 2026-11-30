@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { BellRing, Clock, Megaphone, MessageSquare, Phone, RotateCcw, Send, Trash2, Trophy, Users, X } from "lucide-react";
-import { buildShiftRanking, formatDuration, formatRelativeAge, isPhysicalDndReason, type CloudPresence } from "@/lib/softphone";
+import { BellRing, Clock, Megaphone, MessageSquare, ParkingSquare, Phone, PhoneIncoming, RotateCcw, Send, Trash2, Trophy, Users, X } from "lucide-react";
+import { buildShiftRanking, formatDuration, formatRelativeAge, isPhysicalDndReason, pickupCode, type CloudPresence } from "@/lib/softphone";
 import { INTERACTION_MAX_PAYLOAD, sendOperatorInteraction } from "@/lib/interactions";
 import type { LastContact } from "@/lib/cloud-extras";
 import { deactivateTeamNotice, NOTICE_MAX_CONDO_ID, NOTICE_MAX_MESSAGE, publishTeamNotice, type TeamNotice } from "@/lib/team-board";
+import type { ParkedCall } from "@/lib/parked-calls";
 
 /** Painel simplificado do operador: último atendimento, mural da gerência e recado livre para colegas. */
 export function OperatorPanelModal({
@@ -12,12 +13,15 @@ export function OperatorPanelModal({
   cloudItems,
   aliases,
   notices,
+  parkedCalls,
   messagingEnabled,
   lastContact,
   activePeer,
   now,
   canCall,
   onCall,
+  onPickupParked,
+  onDismissParked,
   onClose,
 }: {
   ownExt: string;
@@ -25,15 +29,19 @@ export function OperatorPanelModal({
   cloudItems: Record<string, CloudPresence>;
   aliases: Record<string, string>;
   notices: TeamNotice[];
+  parkedCalls: ParkedCall[];
   messagingEnabled: boolean;
   lastContact: LastContact | null;
   activePeer: string;
   now: number;
   canCall: boolean;
   onCall: (ext: string) => void;
+  onPickupParked: (item: ParkedCall) => void;
+  onDismissParked: (item: ParkedCall) => void;
   onClose: () => void;
 }) {
   const colleagues = buildShiftRanking(cloudItems, now, aliases).filter((c) => c.ext !== ownExt);
+  const ringingColleagues = colleagues.filter((c) => c.state === "ringing");
   const [targetExt, setTargetExt] = useState(colleagues[0]?.ext || "");
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -80,6 +88,70 @@ export function OperatorPanelModal({
             <X size={18} />
           </button>
         </div>
+
+        {parkedCalls.length > 0 && (
+          <section className="space-y-1.5 rounded-xl border border-warning/60 bg-warning/10 p-2.5">
+            <p className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-warning">
+              <ParkingSquare size={11} /> Chamadas estacionadas ({parkedCalls.length})
+            </p>
+            <ul className="space-y-1.5">
+              {parkedCalls.map((p) => (
+                <li key={p.id} className="flex items-center justify-between gap-2 rounded-lg border border-warning/40 bg-card/80 px-2 py-1.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-semibold text-foreground">
+                      Vaga {p.slot}{p.peer ? ` · ${p.peer}` : ""}
+                    </p>
+                    <p className="truncate text-[10px] text-muted-foreground">
+                      Por {p.parkedByName || p.parkedByExt} · {formatDuration(now - p.createdAt)}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      disabled={!canCall}
+                      onClick={() => { onPickupParked(p); onClose(); }}
+                      className="flex items-center gap-1 rounded-lg bg-warning px-2 py-1 text-[10px] font-semibold text-primary-foreground hover:brightness-110 disabled:opacity-40"
+                    >
+                      <Phone size={10} /> Puxar {p.slot}
+                    </button>
+                    <button
+                      aria-label={`Remover aviso da vaga ${p.slot}`}
+                      title="Limpar aviso"
+                      onClick={() => onDismissParked(p)}
+                      className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {ringingColleagues.length > 0 && (
+          <section className="space-y-1.5 rounded-xl border border-success/50 bg-success/10 p-2.5">
+            <p className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-success">
+              <PhoneIncoming size={11} /> Tocando agora — puxar direto
+            </p>
+            <ul className="space-y-1">
+              {ringingColleagues.map((c) => (
+                <li key={c.ext} className="flex items-center justify-between gap-2 rounded-lg bg-card/80 px-2 py-1.5">
+                  <span className="truncate text-xs font-medium text-foreground">
+                    {c.name} <span className="text-muted-foreground">({c.ext})</span>
+                  </span>
+                  <button
+                    disabled={!canCall}
+                    onClick={() => { const code = pickupCode(c.ext); if (code) { onCall(code); onClose(); } }}
+                    title={`Discar ${pickupCode(c.ext)} para atender esta chamada`}
+                    className="flex shrink-0 items-center gap-1 rounded-lg bg-success px-2.5 py-1 text-[10px] font-semibold text-success-foreground hover:brightness-110 disabled:opacity-40"
+                  >
+                    <PhoneIncoming size={10} /> Puxar ({pickupCode(c.ext)})
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         <section className="rounded-xl border border-primary/30 bg-primary/10 p-2.5">
           <p className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-primary">

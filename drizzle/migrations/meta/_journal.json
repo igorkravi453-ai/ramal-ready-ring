@@ -29,6 +29,13 @@
       "when": 1795770683414,
       "tag": "0003_add_ranking_notices_and_team_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796053419084,
+      "tag": "0004_add_parked_calls",
+      "breakpoints": true
     }
   ]
 }
