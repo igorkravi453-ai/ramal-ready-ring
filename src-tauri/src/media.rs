@@ -31,7 +31,7 @@ pub struct Media {
 type Buf = Arc<Mutex<VecDeque<f32>>>;
 
 impl Media {
-    pub fn start(sock: UdpSocket, remote: SocketAddr, pt: u8, ctl: Arc<MediaCtl>) -> Media {
+    pub fn start(sock: UdpSocket, remote: SocketAddr, pt: u8, dtmf_pt: u8, ctl: Arc<MediaCtl>) -> Media {
         let stop = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
         let dtmf: Arc<Mutex<VecDeque<u8>>> = Arc::new(Mutex::new(VecDeque::new()));
@@ -71,16 +71,17 @@ impl Media {
                     let digit = dtmf.lock().unwrap().pop_front();
                     let dest = *remote.lock().unwrap();
                     if let Some(d) = digit {
-                        // 7 pacotes de evento (~140 ms), últimos 3 com bit E.
-                        for i in 0..7u16 {
-                            let end = i >= 4;
-                            let dur: u16 = 160 * (i.min(4) + 1);
-                            let mut p = rtp_header(101, seq, ts, ssrc, i == 0);
+                        // RFC 4733: 10 pacotes (~160 ms), últimos 3 com bit End para detecção confiável no Issabel/Asterisk.
+                        for i in 0..10u16 {
+                            let end = i >= 7;
+                            let dur: u16 = 160 * (i.min(7) + 1);
+                            let mut p = rtp_header(dtmf_pt, seq, ts, ssrc, i == 0);
                             p.extend_from_slice(&[d, if end { 0x80 | 10 } else { 10 }, (dur >> 8) as u8, dur as u8]);
                             let _ = sock.send_to(&p, dest);
-                            if !end { seq = seq.wrapping_add(1); thread::sleep(Duration::from_millis(20)); } else { seq = seq.wrapping_add(1); }
+                            seq = seq.wrapping_add(1);
+                            thread::sleep(Duration::from_millis(if end { 10 } else { 20 }));
                         }
-                        ts = ts.wrapping_add(160 * 5);
+                        ts = ts.wrapping_add(160 * 8);
                         cap.lock().unwrap().clear();
                         next = Instant::now();
                         continue;

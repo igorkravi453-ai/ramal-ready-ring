@@ -23,6 +23,7 @@ export type Database = {
           operator_name: string
           peer: string
         }
+        ComputedFields: never
         Insert: {
           direction?: string
           duration_sec?: number
@@ -52,6 +53,7 @@ export type Database = {
           sender_name: string
           target_ext: string
         }
+        ComputedFields: never
         Insert: {
           acknowledged_at?: string | null
           created_at?: string
@@ -86,6 +88,7 @@ export type Database = {
           state_since: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           aa_enabled?: boolean
           active_calls?: number
@@ -123,6 +126,7 @@ export type Database = {
           picked_up_by: string | null
           slot: string
         }
+        ComputedFields: never
         Insert: {
           active?: boolean
           created_at?: string
@@ -158,6 +162,7 @@ export type Database = {
           kind: string
           operator_name: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           details?: string
@@ -186,6 +191,7 @@ export type Database = {
           id: string
           message: string
         }
+        ComputedFields: never
         Insert: {
           active?: boolean
           author_name?: string
@@ -213,6 +219,7 @@ export type Database = {
           pin_version: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           id?: number
           pin_hash: string
@@ -233,6 +240,7 @@ export type Database = {
           operator_messaging_enabled: boolean
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           id?: number
           operator_messaging_enabled?: boolean
@@ -267,7 +275,7 @@ export type Database = {
         }[]
       }
       list_operator_presence: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           aa_enabled: boolean
           active_calls: number
@@ -282,7 +290,7 @@ export type Database = {
         }[]
       }
       list_operator_presence_v2: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           aa_enabled: boolean
           active_calls: number

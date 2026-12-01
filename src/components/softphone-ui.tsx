@@ -1,11 +1,10 @@
 import { useEffect, useState } from "react";
-import { Plus, Trash2, X, Minus, Square, MessageSquare, MessageSquareOff, Megaphone, ArrowUpDown, Pencil, KeyRound, AlertTriangle, Check, Headphones, GripVertical, ParkingSquare, Phone } from "lucide-react";
-import { callDurationAlert, formatDuration, freshCloud, isPhysicalDndReason, mergeContactsWithCloud, orderContacts, reorderStation, resolveStationPresence, spyListenCode, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
+import { Plus, Trash2, X, Minus, Square, MessageSquare, MessageSquareOff, Megaphone, ArrowUpDown, Pencil, KeyRound, AlertTriangle, Check, Headphones, GripVertical, LifeBuoy, SkipForward } from "lucide-react";
+import { callDurationAlert, formatDuration, freshCloud, isEditableElement, isPhysicalDndReason, mergeContactsWithCloud, orderContacts, reorderStation, resolveStationPresence, spyListenCode, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
 import { useCloudPresenceMonitor } from "@/lib/cloud-presence";
 import { useSupervisorAlerts } from "@/lib/cloud-extras";
 import { useSupervisorInteractions } from "@/lib/interactions";
 import { setOperatorMessagingEnabled, useTeamNotices, useTeamSettings } from "@/lib/team-board";
-import { claimParkedCall, isParkedCallActive, useParkedCalls } from "@/lib/parked-calls";
 import { InteractionModal } from "@/components/interaction-ui";
 import { NoticeBoardModal } from "@/components/operator-panel";
 import { CentralPinModal } from "@/components/pin-modal";
@@ -28,6 +27,7 @@ export type MonitorState = {
   senderExt?: string;
   senderName?: string;
   registered: boolean;
+  spyActive?: boolean;
   semaforo: Semaforo;
   onTop: boolean;
 };
@@ -58,9 +58,9 @@ export function presenceCounts(contacts: Contact[], pres: Record<string, Presenc
 
 function initials(n: string) { return n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?"; }
 
-export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, activeCalls = {}, callsAnswered = {}, stationOrder = [], stationAliases = {}, cloudLive = false, senderExt = "", senderName = "Supervisão", now, semaforo, onCall, onAdd, onRemove, onOrderChange, onRename, registered, fill }: {
+export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, activeCalls = {}, callsAnswered = {}, stationOrder = [], stationAliases = {}, cloudLive = false, senderExt = "", senderName = "Supervisão", now, semaforo, onCall, onSpyNext, spyActive = false, onAdd, onRemove, onOrderChange, onRename, registered, fill }: {
   contacts: Contact[]; pres: Record<string, Presence>; presSince: Record<string, number>; dndReasons?: Record<string, string>; aa?: Record<string, boolean>; activeCalls?: Record<string, number>; callsAnswered?: Record<string, number>; stationOrder?: string[]; stationAliases?: Record<string, string>; cloudLive?: boolean; senderExt?: string; senderName?: string; now: number; semaforo: Semaforo;
-  onCall: (ext: string) => void; onAdd: () => void; onRemove: (id: string) => void; onOrderChange?: (order: string[]) => void; onRename?: (ext: string, alias: string) => void; registered: boolean; fill?: boolean;
+  onCall: (ext: string) => void; onSpyNext?: () => void; spyActive?: boolean; onAdd: () => void; onRemove: (id: string) => void; onOrderChange?: (order: string[]) => void; onRename?: (ext: string, alias: string) => void; registered: boolean; fill?: boolean;
 }) {
   const [filter, setFilter] = useState<"all" | "alert">("all");
   const [interactTarget, setInteractTarget] = useState<Contact | null>(null);
@@ -75,18 +75,18 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
   const latestInteractions = useSupervisorInteractions(true);
   const supAlerts = useSupervisorAlerts(true);
   const teamNotices = useTeamNotices(true);
-  const parkedCalls = useParkedCalls(true).filter((item) => isParkedCallActive(item, now));
   const { messagingEnabled } = useTeamSettings(true);
   const counts = presenceCounts(contacts, pres);
   const p = (c: Contact): Presence => c.blf ? pres[c.ext] || "unknown" : "unknown";
   const ordered = orderContacts(contacts, stationOrder);
   const visibleExts = ordered.map((c) => c.ext);
+  const sosExts = new Set(supAlerts.alerts.filter((a) => a.kind === "sos_call").map((a) => a.ext));
   const list = ordered.filter((c) => {
     if (filter === "all") return true;
     const st = p(c);
     const since = presSince[c.ext];
     const isLong = st === "busy" && !!since && callDurationAlert(now - since) !== "normal";
-    return ["dnd", "busy", "ringing"].includes(st) || aa[c.ext] === false || isLong;
+    return ["dnd", "busy", "ringing"].includes(st) || aa[c.ext] === false || isLong || sosExts.has(c.ext);
   });
   const inCall = counts.busy + counts.ringing;
   const light = trafficLight(counts.busy, semaforo.green, semaforo.yellow);
@@ -143,7 +143,10 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
     const lastSent = latestInteractions[c.ext];
     const pendingAck = !!lastSent && !lastSent.acknowledgedAt;
     const isEditing = editingExt === c.ext;
-    const cardTone = st === "dnd"
+    const hasSos = sosExts.has(c.ext);
+    const cardTone = hasSos
+      ? "border-destructive bg-destructive/20 animate-pulse ring-1 ring-destructive"
+      : st === "dnd"
       ? (awayDnd
           ? (since && now - since > 15 * 60_000 ? "border-away bg-away/20 animate-pulse" : "border-away/80 bg-away/15")
           : "border-desk/80 bg-desk/10")
@@ -197,6 +200,9 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
             <span className="min-w-0 flex-1">
               <span className="flex items-center gap-1 text-[11px] font-medium text-foreground">
                 <span className="min-w-0 truncate">{displayName} <span className="text-muted-foreground">({c.ext})</span></span>
+                {hasSos && (
+                  <span className="shrink-0 rounded bg-destructive px-1 text-[8px] font-bold text-destructive-foreground">APOIO</span>
+                )}
                 {longCall !== "normal" && (
                   <span className={`shrink-0 rounded px-1 text-[8px] font-bold ${longCall === "critical" ? "bg-destructive text-destructive-foreground" : "bg-warning/25 text-warning"}`}>
                     {longCall === "critical" ? "8m+" : "5m+"}
@@ -278,7 +284,26 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
       </div>
       {supAlerts.alerts.length > 0 && (
         <div className="mt-2 space-y-1">
-          {supAlerts.alerts.slice(0, 2).map((a) => (
+          {supAlerts.alerts.slice(0, 3).map((a) => a.kind === "sos_call" ? (
+            <div key={a.id} role="alert" className="flex items-center justify-between gap-2 rounded-lg border border-destructive bg-destructive/20 px-2.5 py-1.5 text-[11px] text-destructive">
+              <span className="flex min-w-0 items-center gap-1.5 truncate font-semibold">
+                <LifeBuoy size={13} className="shrink-0 animate-pulse" />
+                <span className="truncate">
+                  APOIO · <b>{a.operatorName || a.ext}</b> ({a.ext}){a.details ? ` · ${a.details}` : ""}
+                </span>
+              </span>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  onClick={() => { const code = spyListenCode(); if (code) onCall(code); }}
+                  title="Entrar na escuta geral (555); use * para localizar a chamada"
+                  className="flex items-center gap-1 rounded bg-destructive px-1.5 py-0.5 text-[10px] font-semibold text-destructive-foreground hover:brightness-110"
+                >
+                  <Headphones size={10} /> Ouvir ({spyListenCode()})
+                </button>
+                <button onClick={() => supAlerts.dismiss(a.id)} className="rounded bg-background/85 px-1.5 py-0.5 text-[10px] font-semibold text-foreground hover:bg-background">Ciente</button>
+              </div>
+            </div>
+          ) : (
             <div key={a.id} role="alert" className="flex items-center justify-between gap-2 rounded-lg border border-warning/70 bg-warning/15 px-2.5 py-1.5 text-[11px] text-warning">
               <span className="flex min-w-0 items-center gap-1.5 truncate font-medium">
                 <AlertTriangle size={13} className="shrink-0" />
@@ -287,31 +312,6 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
                 </span>
               </span>
               <button onClick={() => supAlerts.dismiss(a.id)} className="shrink-0 rounded bg-background/80 px-1.5 py-0.5 text-[10px] font-semibold text-foreground hover:bg-background">OK</button>
-            </div>
-          ))}
-        </div>
-      )}
-      {parkedCalls.length > 0 && (
-        <div className="mt-1.5 space-y-1">
-          {parkedCalls.slice(0, 2).map((pk) => (
-            <div key={pk.id} role="status" className="flex items-center justify-between gap-2 rounded-lg border border-warning/70 bg-warning/15 px-2.5 py-1 text-[11px] text-warning">
-              <span className="flex min-w-0 items-center gap-1.5 truncate font-medium">
-                <ParkingSquare size={12} className="shrink-0" />
-                <span className="truncate">
-                  Vaga <b>{pk.slot}</b>{pk.peer ? ` · ${pk.peer}` : ""} · por {pk.parkedByName || pk.parkedByExt} ({formatDuration(now - pk.createdAt)})
-                </span>
-              </span>
-              <div className="flex shrink-0 items-center gap-1">
-                <button
-                  onClick={() => { onCall(pk.slot); void claimParkedCall(pk.id, senderName || senderExt || "Supervisão"); }}
-                  className="flex items-center gap-1 rounded bg-warning px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground hover:brightness-110"
-                >
-                  <Phone size={10} /> Puxar {pk.slot}
-                </button>
-                <button aria-label={`Limpar vaga ${pk.slot}`} onClick={() => void claimParkedCall(pk.id, senderName || senderExt || "Supervisão")} className="rounded p-0.5 text-muted-foreground hover:text-foreground">
-                  <X size={11} />
-                </button>
-              </div>
             </div>
           ))}
         </div>
@@ -327,19 +327,54 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
             <span className="flex gap-1 rounded-full bg-background px-1.5 py-1">{(["green", "yellow", "red"] as const).map((l) => <span key={l} className={`h-2.5 w-2.5 rounded-full ${l === light ? lightCls : "bg-muted"}`} />)}</span>
             <span className="text-[11px] text-foreground"><b className="font-display">{counts.busy}</b> em atendimento</span>
           </span>
-          <button
-            onClick={() => { const code = spyListenCode(); if (code) onCall(code); }}
-            disabled={inCall === 0}
-            aria-label="Ouvir fila (555)"
-            title="Escuta geral da fila; * alterna entre as chamadas"
-            className="flex items-center gap-1 rounded-md bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary hover:bg-primary/25 disabled:opacity-40"
-          >
-            <Headphones size={11} /> Ouvir fila ({spyListenCode()})
-          </button>
+          {spyActive && onSpyNext ? (
+            <button
+              onClick={onSpyNext}
+              aria-label="Próxima chamada na escuta"
+              title="Enviar * ao Issabel para pular para a próxima chamada"
+              className="flex items-center gap-1 rounded-md bg-primary px-2 py-0.5 text-[10px] font-semibold text-primary-foreground hover:brightness-110"
+            >
+              <SkipForward size={11} /> Próxima (*)
+            </button>
+          ) : (
+            <button
+              onClick={() => { const code = spyListenCode(); if (code) onCall(code); }}
+              disabled={inCall === 0}
+              aria-label="Ouvir fila (555)"
+              title="Escuta geral da fila; * alterna entre as chamadas"
+              className="flex items-center gap-1 rounded-md bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary hover:bg-primary/25 disabled:opacity-40"
+            >
+              <Headphones size={11} /> Ouvir fila ({spyListenCode()})
+            </button>
+          )}
         </div>
       )}
-      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-secondary/40 px-2.5 py-1 text-[10px]">
-        {ticker.map(([k, n, l]) => <span key={k} className={`flex items-center gap-1 ${k === "idle" ? "text-success" : k === "offline" ? "text-muted-foreground" : k === "busy" ? "text-primary" : "text-destructive"}`}><span className={`h-1.5 w-1.5 rounded-full ${PRES[k].dot}`} />{l}: {n}</span>)}
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/40 px-2.5 py-1 text-[10px]">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          {ticker.map(([k, n, l]) => <span key={k} className={`flex items-center gap-1 ${k === "idle" ? "text-success" : k === "offline" ? "text-muted-foreground" : k === "busy" ? "text-primary" : "text-destructive"}`}><span className={`h-1.5 w-1.5 rounded-full ${PRES[k].dot}`} />{l}: {n}</span>)}
+        </div>
+        {!semaforo.on && (
+          spyActive && onSpyNext ? (
+            <button
+              onClick={onSpyNext}
+              aria-label="Próxima chamada na escuta"
+              title="Enviar * ao Issabel para pular para a próxima chamada"
+              className="flex shrink-0 items-center gap-1 rounded-md bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground hover:brightness-110"
+            >
+              <SkipForward size={11} /> Próxima (*)
+            </button>
+          ) : (
+            <button
+              onClick={() => { const code = spyListenCode(); if (code) onCall(code); }}
+              disabled={inCall === 0}
+              aria-label="Ouvir fila (555)"
+              title="Escuta geral da fila; * alterna entre as chamadas"
+              className="flex shrink-0 items-center gap-1 rounded-md bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary hover:bg-primary/25 disabled:opacity-40"
+            >
+              <Headphones size={11} /> Ouvir fila ({spyListenCode()})
+            </button>
+          )
+        )}
       </div>
       {!registered && !cloudLive && <p className="mt-2 text-[11px] text-muted-foreground">Aguardando conexão para atualizar os status.</p>}
       <div className="mt-2 min-h-0 flex-1 overflow-y-auto pr-0.5">
@@ -401,6 +436,16 @@ export function MonitorView() {
     return () => off?.();
   }, []);
   useEffect(() => { if (st) setOnTop(st.onTop); }, [st?.onTop]);
+  useEffect(() => {
+    if (!native || !st?.spyActive) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "*" || e.ctrlKey || e.metaKey || e.altKey || isEditableElement(e.target)) return;
+      e.preventDefault();
+      void nEmit("monitor-dtmf", "*");
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [native, st?.spyActive]);
 
   if (!native) {
     const mergedContacts = mergeContactsWithCloud(webContacts, cloud.items, now);
@@ -440,8 +485,8 @@ export function MonitorView() {
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-background">
       <TitleBar title="Monitoramento de operadores" />
-      <OpsPanel fill contacts={contacts} pres={st?.pres || {}} presSince={st?.presSince || {}} dndReasons={st?.dndReasons || {}} aa={st?.aa || {}} activeCalls={st?.activeCalls || {}} callsAnswered={st?.callsAnswered || {}} stationOrder={st?.stationOrder || []} stationAliases={st?.stationAliases || {}} cloudLive={!!st?.cloudLive} senderExt={st?.senderExt || ""} senderName={st?.senderName || "Supervisão"} now={now} semaforo={st?.semaforo || DEFAULT_SEMAFORO} registered={!!st?.registered}
-        onCall={(ext) => nEmit("monitor-dial", ext)} onAdd={() => setAdding(true)} onRemove={(id) => nEmit("monitor-contacts", contacts.filter((c) => !c.auto && c.id !== id))} onOrderChange={(ord) => nEmit("monitor-order", ord)} onRename={(ext, alias) => nEmit("monitor-rename", { ext, alias })} />
+      <OpsPanel fill contacts={contacts} pres={st?.pres || {}} presSince={st?.presSince || {}} dndReasons={st?.dndReasons || {}} aa={st?.aa || {}} activeCalls={st?.activeCalls || {}} callsAnswered={st?.callsAnswered || {}} stationOrder={st?.stationOrder || []} stationAliases={st?.stationAliases || {}} cloudLive={!!st?.cloudLive} senderExt={st?.senderExt || ""} senderName={st?.senderName || "Supervisão"} now={now} semaforo={st?.semaforo || DEFAULT_SEMAFORO} registered={!!st?.registered} spyActive={!!st?.spyActive}
+        onCall={(ext) => nEmit("monitor-dial", ext)} onSpyNext={() => { void nEmit("monitor-dtmf", "*"); }} onAdd={() => setAdding(true)} onRemove={(id) => nEmit("monitor-contacts", contacts.filter((c) => !c.auto && c.id !== id))} onOrderChange={(ord) => nEmit("monitor-order", ord)} onRename={(ext, alias) => nEmit("monitor-rename", { ext, alias })} />
       {adding && <ContactModal onClose={() => setAdding(false)} onAdd={(c) => { nEmit("monitor-contacts", [...contacts.filter((x) => !x.auto), c]); setAdding(false); }} />}
     </div>
   );

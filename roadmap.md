@@ -33,11 +33,11 @@
   - [x] Escuta geral (`555`, alternância via DTMF `*`) e sussurro existente (`556` + ramal) no Painel do Supervisor.
   - [x] Estacionamento de chamadas (`70` com confirmação educativa) + aviso em tempo real das vagas (`71`..`79`) com resgate em 1 clique.
   - [x] Toque diferenciado para ramal interno (até 4 dígitos) vs. condomínio/externo (5+ dígitos) com teste nas Configurações.
-- [ ] Validar no .exe Windows com o Issabel real: escuta 555 e alternância *, transferência SIP REFER, DND durante chamada real, alerta na barra de tarefas e movimentação da janela nativa (bloqueado: Windows e rede interna do Igor indisponíveis neste ambiente).
-
 - [x] Ajustar Ouvir para discar apenas 555 e permitir alternar com * sem alterar Issabel.
 - [x] Remover puxada direcionada dos colegas, preservando resgate de estacionamento.
 - [x] Compactar confirmação de estacionamento para janela pequena.
 - [x] Escuta geral movida para um botão único "Ouvir fila (555)" no topo do monitoramento (ativo só com chamada em andamento); cartões dos operadores voltam a ter altura uniforme e o botão "Sussurrar" saiu do painel.
 - [x] Ranking do plantão sem o filtro "Livres" e sem o botão "Zerar" (contador continua zerando sozinho ao encerrar o plantão).
 - [x] Modo Organizar reordena somente segurando e arrastando os cartões (alvo destacado, cartão arrastado esmaecido); setas removidas.
+- [x] Pacote v0.8.0: limpeza completa do estacionamento de chamadas (sem uso no Issabel) e resquícios duplicados de Ouvir/Sussurrar no modal de interação; DTMF duplo (SIP INFO + RFC 4733) com tecla `*` e botão "Próxima (*)" no softphone, janela flutuante e monitoramento; botão "Pedir apoio" (SOS da ligação) com alerta sonoro, banner vermelho com atalho "Ouvir (555)" e destaque piscante no cartão do operador.
+- [ ] Validar no .exe Windows com o Issabel real: escuta 555 e alternância `*` (SIP INFO + RFC 4733), botão Pedir apoio em chamada real, transferência SIP REFER, DND durante chamada real, alerta na barra de tarefas e movimentação da janela nativa (bloqueado: Windows e rede interna do Igor indisponíveis neste ambiente).

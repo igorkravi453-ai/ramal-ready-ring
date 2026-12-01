@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { DEFAULT_PIN, historyNumber, isTrackablePeer } from "@/lib/softphone";
-import { nudgeAlert } from "@/lib/sounds";
+import { nudgeAlert, sosAlert } from "@/lib/sounds";
 
 const CACHED_PIN_HASH_KEY = "teamPinHash";
 
@@ -55,7 +55,7 @@ export type SupervisorAlert = {
   id: string;
   ext: string;
   operatorName: string;
-  kind: "aa_disabled";
+  kind: "aa_disabled" | "sos_call";
   details: string;
   createdAt: number;
 };
@@ -66,7 +66,7 @@ export function parseSupervisorAlert(row: unknown): SupervisorAlert | null {
   const id = typeof o["id"] === "string" ? o["id"].trim() : "";
   const ext = typeof o["ext"] === "string" ? o["ext"].trim() : "";
   const kind = o["kind"];
-  if (!id || !ext || kind !== "aa_disabled") return null;
+  if (!id || !ext || (kind !== "aa_disabled" && kind !== "sos_call")) return null;
   const createdRaw = typeof o["created_at"] === "string" ? Date.parse(o["created_at"]) : NaN;
   return {
     id,
@@ -91,7 +91,21 @@ export async function reportAaDisabled(ext: string, operatorName: string): Promi
   return !error;
 }
 
-/** Supervisor: recebe alertas em tempo real quando alguém desativa o AA. */
+/** Registra pedido de apoio urgente (SOS) durante uma ligação ativa para todos os supervisores. */
+export async function reportSosCall(ext: string, operatorName: string, peer = ""): Promise<boolean> {
+  const cleanExt = ext.trim().slice(0, 32);
+  if (!cleanExt) return false;
+  const cleanPeer = peer.trim().slice(0, 64);
+  const { error } = await supabase.from("supervisor_alerts").insert({
+    ext: cleanExt,
+    operator_name: (operatorName || cleanExt).trim().slice(0, 64),
+    kind: "sos_call",
+    details: (cleanPeer ? `Apoio na chamada ${cleanPeer}` : "Pedido de apoio na ligação").slice(0, 160),
+  });
+  return !error;
+}
+
+/** Supervisor: recebe alertas em tempo real (SOS de ligação e AA desativado). */
 export function useSupervisorAlerts(enabled: boolean) {
   const [alerts, setAlerts] = useState<SupervisorAlert[]>([]);
 
@@ -104,8 +118,15 @@ export function useSupervisorAlerts(enabled: boolean) {
       const parsed = parseSupervisorAlert(row);
       if (!parsed || !active || seen.has(parsed.id)) return;
       seen.add(parsed.id);
-      if (playSound) nudgeAlert(85);
-      setAlerts((cur) => [parsed, ...cur.filter((a) => a.id !== parsed.id)].slice(0, 5));
+      if (playSound) {
+        if (parsed.kind === "sos_call") sosAlert(95);
+        else nudgeAlert(85);
+      }
+      setAlerts((cur) => {
+        const next = [parsed, ...cur.filter((a) => a.id !== parsed.id)];
+        next.sort((a, b) => Number(b.kind === "sos_call") - Number(a.kind === "sos_call") || b.createdAt - a.createdAt);
+        return next.slice(0, 8);
+      });
     };
 
     const loadRecent = async () => {

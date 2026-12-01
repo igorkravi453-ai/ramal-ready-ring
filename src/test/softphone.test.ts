@@ -3,8 +3,8 @@ import { checkPin, parsePresence, settlePresence, pinChangeError, centralPinInpu
 import { formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, formatRelativeAge, freshCloud, resolveStationPresence, cloudFromRpc, cloudFromRealtime, mergeContactsWithCloud, orderContacts, moveStation, reorderStation, isPhysicalDndReason, findAwayOperators, buildShiftRanking, sanitizeDialPaste, callDurationAlert, matchCondoNotice, LONG_CALL_WARN_MS, LONG_CALL_CRIT_MS, HISTORY_LIMIT, CLOUD_TTL_MS, DND_OFF_CODE, type HistoryEntry, type CloudPresence } from "@/lib/softphone";
 import { parseInteraction, interactionSummary, QUICK_MESSAGES, QUICK_REACTIONS, INTERACTION_MAX_PAYLOAD } from "@/lib/interactions";
 import { isNoticeVisible, parseTeamNotice } from "@/lib/team-board";
-import { spyListenCode, spyWhisperCode, nextFreeParkSlot, classifyRingKind, formatSipFailure, PARK_CODE } from "@/lib/softphone";
-import { isParkedCallActive, parseParkedCall } from "@/lib/parked-calls";
+import { spyListenCode, classifyRingKind, formatSipFailure } from "@/lib/softphone";
+import { parseSupervisorAlert } from "@/lib/cloud-extras";
 describe("app PIN", () => {
   it("factory PIN is 1234", () => expect(checkPin("1234")).toBe(true));
   it("rejects other PINs", () => expect(checkPin("0000")).toBe(false));
@@ -313,7 +313,7 @@ describe("regra de ausência da sala, ranking do plantão, mural de condomínio 
   });
 });
 
-describe("recursos Issabel v0.7.0: motivos SIP, supervisão, estacionamento e toque diferenciado", () => {
+describe("recursos Issabel v0.8.0: motivos SIP, escuta 555, SOS de ligação e toque diferenciado", () => {
   it("traduz códigos SIP do Issabel mantendo português e termo técnico do MicroSIP", () => {
     expect(formatSipFailure(486)).toEqual({ code: 486, label: "Ramal ocupado (Busy Here)" });
     expect(formatSipFailure(480)).toEqual({ code: 480, label: "Ramal indisponível / offline (Temporarily Unavailable)" });
@@ -342,36 +342,27 @@ describe("recursos Issabel v0.7.0: motivos SIP, supervisão, estacionamento e to
   it("escuta geral disca apenas 555, sem concatenar o ramal", () => {
     expect(spyListenCode()).toBe("555");
   });
-  it("exclui escuta 555 dos últimos atendimentos", () => {
+  it("exclui códigos de serviço e escuta 555 dos últimos atendimentos", () => {
     expect(isTrackablePeer("555")).toBe(false);
-  });
-  it("preserva sussurro e exclui serviços dos últimos atendimentos", () => {
-    expect(spyWhisperCode("2102")).toBe("5562102");
     expect(isTrackablePeer("**2105")).toBe(false);
-    expect(isTrackablePeer("5552102")).toBe(false);
-    expect(isTrackablePeer("5562102")).toBe(false);
-    expect(isTrackablePeer(PARK_CODE)).toBe(false);
-    expect(isTrackablePeer("71")).toBe(false);
+    expect(isTrackablePeer("*78")).toBe(false);
+    expect(isTrackablePeer("*2")).toBe(false);
     expect(isTrackablePeer("180402")).toBe(true);
   });
 
-  it("escolhe próxima vaga livre de estacionamento (71..79) e valida expiração do registro", () => {
-    expect(nextFreeParkSlot([])).toBe("71");
-    expect(nextFreeParkSlot(["71"])).toBe("72");
-    expect(nextFreeParkSlot(["71", "72"])).toBe("73");
-    const parsed = parseParkedCall({
-      id: "pk-1",
-      slot: "71",
-      peer: "180402",
-      parked_by_ext: "2102",
-      parked_by_name: "Igor",
-      active: true,
-      created_at: "2026-11-30T12:00:00.000Z",
-      expires_at: "2026-11-30T12:05:00.000Z",
+  it("interpreta alertas de pedido de apoio (sos_call) e AA desativado rejeitando tipos inválidos", () => {
+    const sos = parseSupervisorAlert({
+      id: "al-1",
+      ext: "2003",
+      operator_name: "Maria",
+      kind: "sos_call",
+      details: "Apoio na chamada 180402",
+      created_at: "2026-12-01T14:50:00.000Z",
     });
-    expect(parsed?.slot).toBe("71");
-    expect(parsed && isParkedCallActive(parsed, Date.parse("2026-11-30T12:02:00.000Z"))).toBe(true);
-    expect(parsed && isParkedCallActive(parsed, Date.parse("2026-11-30T12:05:00.000Z"))).toBe(false);
+    expect(sos).toMatchObject({ id: "al-1", ext: "2003", operatorName: "Maria", kind: "sos_call", details: "Apoio na chamada 180402" });
+    const aa = parseSupervisorAlert({ id: "al-2", ext: "2004", operator_name: "João", kind: "aa_disabled", details: "AA OFF" });
+    expect(aa?.kind).toBe("aa_disabled");
+    expect(parseSupervisorAlert({ id: "al-3", ext: "2004", kind: "desconhecido" })).toBeNull();
   });
 
   it("diferencia toque interno (ramais até 4 dígitos) de chamada de condomínio/externa (5+ dígitos)", () => {

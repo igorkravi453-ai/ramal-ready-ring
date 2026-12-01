@@ -1,10 +1,9 @@
 import { useState } from "react";
-import { BellRing, Clock, Megaphone, MessageSquare, ParkingSquare, Phone, Send, Trash2, Trophy, Users, X } from "lucide-react";
+import { BellRing, Clock, Megaphone, MessageSquare, Phone, Send, Trash2, Trophy, Users, X } from "lucide-react";
 import { buildShiftRanking, formatDuration, formatRelativeAge, isPhysicalDndReason, type CloudPresence } from "@/lib/softphone";
 import { INTERACTION_MAX_PAYLOAD, sendOperatorInteraction } from "@/lib/interactions";
 import type { LastContact } from "@/lib/cloud-extras";
 import { deactivateTeamNotice, NOTICE_MAX_CONDO_ID, NOTICE_MAX_MESSAGE, publishTeamNotice, type TeamNotice } from "@/lib/team-board";
-import type { ParkedCall } from "@/lib/parked-calls";
 
 /** Painel simplificado do operador: último atendimento, mural da gerência e recado livre para colegas. */
 export function OperatorPanelModal({
@@ -13,15 +12,12 @@ export function OperatorPanelModal({
   cloudItems,
   aliases,
   notices,
-  parkedCalls,
   messagingEnabled,
   lastContact,
   activePeer,
   now,
   canCall,
   onCall,
-  onPickupParked,
-  onDismissParked,
   onClose,
 }: {
   ownExt: string;
@@ -29,15 +25,12 @@ export function OperatorPanelModal({
   cloudItems: Record<string, CloudPresence>;
   aliases: Record<string, string>;
   notices: TeamNotice[];
-  parkedCalls: ParkedCall[];
   messagingEnabled: boolean;
   lastContact: LastContact | null;
   activePeer: string;
   now: number;
   canCall: boolean;
   onCall: (ext: string) => void;
-  onPickupParked: (item: ParkedCall) => void;
-  onDismissParked: (item: ParkedCall) => void;
   onClose: () => void;
 }) {
   const colleagues = buildShiftRanking(cloudItems, now, aliases).filter((c) => c.ext !== ownExt);
@@ -87,45 +80,6 @@ export function OperatorPanelModal({
             <X size={18} />
           </button>
         </div>
-
-        {parkedCalls.length > 0 && (
-          <section className="space-y-1.5 rounded-xl border border-warning/60 bg-warning/10 p-2.5">
-            <p className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-warning">
-              <ParkingSquare size={11} /> Chamadas estacionadas ({parkedCalls.length})
-            </p>
-            <ul className="space-y-1.5">
-              {parkedCalls.map((p) => (
-                <li key={p.id} className="flex items-center justify-between gap-2 rounded-lg border border-warning/40 bg-card/80 px-2 py-1.5">
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-semibold text-foreground">
-                      Vaga {p.slot}{p.peer ? ` · ${p.peer}` : ""}
-                    </p>
-                    <p className="truncate text-[10px] text-muted-foreground">
-                      Por {p.parkedByName || p.parkedByExt} · {formatDuration(now - p.createdAt)}
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      disabled={!canCall}
-                      onClick={() => { onPickupParked(p); onClose(); }}
-                      className="flex items-center gap-1 rounded-lg bg-warning px-2 py-1 text-[10px] font-semibold text-primary-foreground hover:brightness-110 disabled:opacity-40"
-                    >
-                      <Phone size={10} /> Puxar {p.slot}
-                    </button>
-                    <button
-                      aria-label={`Remover aviso da vaga ${p.slot}`}
-                      title="Limpar aviso"
-                      onClick={() => onDismissParked(p)}
-                      className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
 
         <section className="rounded-xl border border-primary/30 bg-primary/10 p-2.5">
           <p className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-primary">

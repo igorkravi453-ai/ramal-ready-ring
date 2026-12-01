@@ -41,7 +41,10 @@ fn sip_hold(s: State<App>, call_id: String) -> Result<(), String> { eng(&s)?.hol
 #[tauri::command]
 fn sip_hangup(s: State<App>, call_id: Option<String>) { if let Ok(e) = eng(&s) { e.hangup(call_id.as_deref()); } }
 #[tauri::command]
-fn sip_dtmf(s: State<App>, digit: String) -> Result<(), String> { if let Some(d) = digit.chars().next() { eng(&s)?.dtmf(d); } Ok(()) }
+fn sip_dtmf(s: State<App>, digit: String, call_id: Option<String>) -> Result<(), String> {
+    if let Some(d) = digit.chars().next() { eng(&s)?.dtmf(d, call_id.as_deref()); }
+    Ok(())
+}
 #[tauri::command]
 fn sip_service(s: State<App>, code: String) -> Result<(), String> { eng(&s)?.service_code(&code) }
 #[tauri::command]

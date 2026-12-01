@@ -182,7 +182,6 @@
   .phone-shell > header { min-height: 30px; }
   .phone-shell > .mt-1\.5 { margin-top: 4px; }
   .phone-room-bar { padding-block: 1px; margin-top: 2px; font-size: 9px; }
-  .phone-park-bar { padding-block: 1px; margin-top: 2px; font-size: 9px; }
   .phone-fail-bar { padding-block: 1px; font-size: 9px; }
   .phone-keypad { min-height: 112px; gap: 3px; }
   .phone-keypad button { max-height: 36px; }

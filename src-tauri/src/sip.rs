@@ -140,9 +140,9 @@ fn answer_direction(remote_sdp: &str, local_held: bool) -> &'static str {
     if remote_sdp.lines().any(|l| l.trim() == "a=recvonly") { return "sendonly"; }
     if local_held { "sendonly" } else { "sendrecv" }
 }
-/// Retorna (endereço RTP remoto, payload G.711 escolhido).
-pub fn parse_sdp(body: &str) -> Option<(SocketAddr, u8)> {
-    let mut ip = None; let mut port = None; let mut pt = None;
+/// Retorna (endereço RTP remoto, payload G.711 escolhido, payload telephone-event negociado).
+pub fn parse_sdp(body: &str) -> Option<(SocketAddr, u8, u8)> {
+    let mut ip = None; let mut port = None; let mut pt = None; let mut dtmf_pt = 101u8;
     for l in body.lines() {
         let l = l.trim();
         if let Some(c) = l.strip_prefix("c=IN IP4 ") { ip = Some(c.trim().to_string()); }
@@ -151,9 +151,17 @@ pub fn parse_sdp(body: &str) -> Option<(SocketAddr, u8)> {
             port = it.next().and_then(|p| p.parse::<u16>().ok());
             pt = it.skip(1).filter_map(|p| p.parse::<u8>().ok()).find(|p| *p == 0 || *p == 8);
         }
+        if let Some(rest) = l.strip_prefix("a=rtpmap:") {
+            let mut it = rest.split_whitespace();
+            if let (Some(num), Some(codec)) = (it.next().and_then(|p| p.parse::<u8>().ok()), it.next()) {
+                if codec.to_ascii_lowercase().starts_with("telephone-event/") {
+                    dtmf_pt = num;
+                }
+            }
+        }
     }
     let addr: SocketAddr = format!("{}:{}", ip?, port?).parse().ok()?;
-    Some((addr, pt?))
+    Some((addr, pt?, dtmf_pt))
 }
 
 // ---------- Engine ----------
@@ -394,7 +402,7 @@ impl Engine {
                     self.send(&raw, self.server);
                     if c.cancelled { drop(i); self.hangup(Some(&req.call_id)); return; }
                     if !c.service {
-                        if let Some((addr, pt)) = parse_sdp(&m.body) {
+                        if let Some((addr, pt, _)) = parse_sdp(&m.body) {
                             c.pt = pt;
                             if let Some(media) = &c.media { media.update_remote(addr); }
                         }
@@ -445,10 +453,10 @@ impl Engine {
     }
 
     fn start_media(&self, c: &mut Call, body: &str) {
-        let Some((addr, pt)) = parse_sdp(body) else { return };
+        let Some((addr, pt, dtmf_pt)) = parse_sdp(body) else { return };
         let Some(sock) = c.rtp.take() else { return };
         c.pt = pt;
-        c.media = Some(Media::start(sock, addr, pt, self.ctl.clone()));
+        c.media = Some(Media::start(sock, addr, pt, dtmf_pt, self.ctl.clone()));
     }
 
     fn respond(&self, req: &Msg, src: SocketAddr, code: u16, reason: &str, to_tag: Option<&str>, body: Option<String>) {
@@ -495,7 +503,7 @@ impl Engine {
                 let cid = m.call_id();
                 if let Some(c) = i.calls.get_mut(&cid) {
                     // re-INVITE (espera/refresh/mudança de mídia): atualiza endereço RTP remoto e responde com SDP válido.
-                    if let Some((addr, pt)) = parse_sdp(&m.body) {
+                    if let Some((addr, pt, _)) = parse_sdp(&m.body) {
                         c.pt = pt;
                         if let Some(media) = &c.media { media.update_remote(addr); }
                     }
@@ -537,7 +545,7 @@ impl Engine {
             }
             "ACK" => {
                 if let Some(c) = i.calls.get_mut(&m.call_id()) {
-                    if let Some((addr, pt)) = parse_sdp(&m.body) {
+                    if let Some((addr, pt, _)) = parse_sdp(&m.body) {
                         c.pt = pt;
                         if let Some(media) = &c.media { media.update_remote(addr); }
                     }
@@ -636,7 +644,7 @@ impl Engine {
         let (inv, src) = c.invite.clone().ok_or("Sem INVITE")?;
         let rtp = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
         let port = rtp.local_addr().map_err(|e| e.to_string())?.port();
-        let pt = parse_sdp(&inv.body).map(|(_, p)| p).unwrap_or(0);
+        let pt = parse_sdp(&inv.body).map(|(_, p, _)| p).unwrap_or(0);
         c.pt = pt;
         c.sdp_ver = 1;
         let body = sdp_session(&self.ip, port, &[pt], "sendrecv", c.sdp_id, c.sdp_ver);
@@ -695,9 +703,49 @@ impl Engine {
         if !c.service { (self.emit)("sip-call", json!({"id": id, "state": "ended", "peer": c.peer})); }
     }
 
-    pub fn dtmf(&self, d: char) {
-        let i = self.inner.lock().unwrap();
-        if let Some(m) = i.active_call.as_ref().and_then(|id| i.calls.get(id)).and_then(|c| c.media.as_ref()) { m.dtmf(d); }
+    /// Envia dígito DTMF via RFC 4733 (RTP) e SIP INFO (application/dtmf-relay) para máxima compatibilidade com Issabel/ChanSpy.
+    pub fn dtmf(&self, d: char, call_id: Option<&str>) {
+        if !matches!(d, '0'..='9' | '*' | '#') { return; }
+        let mut i = self.inner.lock().unwrap();
+        let target_id = call_id
+            .filter(|id| i.calls.contains_key(*id))
+            .map(str::to_string)
+            .or_else(|| i.active_call.clone().filter(|id| i.calls.contains_key(id)))
+            .or_else(|| {
+                i.calls.iter()
+                    .find(|(_, c)| !c.service && c.established && !c.held)
+                    .or_else(|| i.calls.iter().find(|(_, c)| !c.service && c.established))
+                    .map(|(id, _)| id.clone())
+            });
+        let Some(id) = target_id else { return };
+        let info_req = if let Some(c) = i.calls.get_mut(&id) {
+            if let Some(m) = c.media.as_ref() { m.dtmf(d); }
+            if c.established {
+                c.cseq += 1;
+                Some(OutReq {
+                    method: "INFO".into(),
+                    ruri: c.target.clone(),
+                    from: Some(c.local_uri.clone()),
+                    to: c.remote_uri.clone(),
+                    to_tag: c.remote_tag.clone(),
+                    call_id: c.call_id.clone(),
+                    from_tag: c.local_tag.clone(),
+                    cseq: c.cseq,
+                    branch: Self::new_branch(),
+                    extra: vec![],
+                    body: format!("Signal={d}\r\nDuration=160\r\n"),
+                    ctype: "application/dtmf-relay".into(),
+                    tries: 0,
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(r) = info_req {
+            self.send_req(&mut i, r);
+        }
     }
 
     /// Transfere uma chamada estabelecida via SIP REFER (direta ou com consulta via Replaces RFC 3891).
@@ -781,9 +829,10 @@ mod tests {
     }
     #[test]
     fn parses_sdp() {
-        let (a, pt) = parse_sdp("v=0\r\nc=IN IP4 192.168.200.11\r\nm=audio 12000 RTP/AVP 8 0 101\r\n").unwrap();
+        let (a, pt, dtmf_pt) = parse_sdp("v=0\r\nc=IN IP4 192.168.200.11\r\nm=audio 12000 RTP/AVP 8 0 101\r\na=rtpmap:96 telephone-event/8000\r\n").unwrap();
         assert_eq!(a.to_string(), "192.168.200.11:12000");
         assert_eq!(pt, 8);
+        assert_eq!(dtmf_pt, 96);
     }
     #[test]
     fn hold_and_resume_use_sdp_directions() {
@@ -911,7 +960,7 @@ mod tests {
         {
             let i = e.inner.lock().unwrap();
             let req = i.pending.get(&format!("{first} REFER")).unwrap();
-            assert!(req.extra.iter().any(|h| h == "Refer-To: <sip:2102@192.168.1.1>"));
+            assert!(req.extra.iter().any(|h| h == "Refer-To: <sip:2102@192.168.200.11>"));
         }
         let second = e.call("2105", false).unwrap();
         establish_outgoing(&e, &second);
@@ -922,5 +971,17 @@ mod tests {
         assert!(rt.contains("?Replaces="));
         assert!(rt.contains("%3Bto-tag%3D"));
         assert!(rt.contains("%3Bfrom-tag%3D"));
+    }
+
+    #[test]
+    fn dtmf_sends_sip_info_relay_on_established_call() {
+        let e = test_engine();
+        let spy = e.call("555", false).unwrap();
+        establish_outgoing(&e, &spy);
+        e.dtmf('*', Some(&spy));
+        let i = e.inner.lock().unwrap();
+        let req = i.pending.get(&format!("{spy} INFO")).expect("SIP INFO deve ser enviado no diálogo");
+        assert_eq!(req.ctype, "application/dtmf-relay");
+        assert_eq!(req.body, "Signal=*\r\nDuration=160\r\n");
     }
 }

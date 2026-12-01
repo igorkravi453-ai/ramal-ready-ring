@@ -1,6 +1,5 @@
-import { Button } from "@/components/ui/button";
 import { useState } from "react";
-import { AudioLines, BellRing, Check, Headphones, MessageSquare, Moon, Phone, Send, X } from "lucide-react";
+import { BellRing, Check, MessageSquare, Moon, Phone, Send, X } from "lucide-react";
 import {
   INTERACTION_MAX_PAYLOAD,
   QUICK_MESSAGES,
@@ -10,7 +9,7 @@ import {
   type InteractionKind,
   type OperatorInteraction,
 } from "@/lib/interactions";
-import { formatDuration, spyListenCode, spyWhisperCode, type AuditContact, type Presence } from "@/lib/softphone";
+import { formatDuration, type AuditContact, type Presence } from "@/lib/softphone";
 
 /** Banner compacto no topo do Softphone do operador para avisos/cutucadas/reações da supervisão. */
 export function OperatorAlertBanner({
@@ -155,28 +154,6 @@ export function InteractionModal({
             <X size={18} />
           </button>
         </div>
-
-        {presence === "busy" && contact.ext !== senderExt && (
-          <div className="space-y-1.5 rounded-xl border border-primary/30 bg-primary/10 p-2.5">
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-primary">Supervisão da chamada</p>
-            <div className="grid grid-cols-2 gap-1.5">
-              <Button variant="ghost" size="sm"
-                onClick={() => { const code = spyListenCode(); if (code) { onCall(code); onClose(); } }}
-                title="Escuta geral (555); * alterna chamadas — não seleciona este ramal"
-                className="flex items-center justify-center gap-1.5 rounded-lg border border-primary/40 bg-card px-2 py-1.5 text-[11px] font-semibold text-foreground hover:bg-primary/20"
-              >
-                <Headphones size={13} className="text-primary" /> Ouvir ({spyListenCode()})
-              </Button>
-              <button
-                onClick={() => { const code = spyWhisperCode(contact.ext); if (code) { onCall(code); onClose(); } }}
-                title={`Discar ${spyWhisperCode(contact.ext)} — falar só com o operador`}
-                className="flex items-center justify-center gap-1.5 rounded-lg border border-warning/40 bg-card px-2 py-1.5 text-[11px] font-semibold text-foreground hover:bg-warning/20"
-              >
-                <AudioLines size={13} className="text-warning" /> Sussurrar ({spyWhisperCode(contact.ext)})
-              </button>
-            </div>
-          </div>
-        )}
 
         <div className="grid grid-cols-2 gap-2">
           <button

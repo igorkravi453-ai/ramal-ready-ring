@@ -1,8 +1,7 @@
-import { createPortal } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { useEffect, useRef, useState } from "react";
-import { BellRing, Clock, Mic, MicOff, ParkingSquare, Pause, Phone, PhoneForwarded, PhoneOff, Play, Plus, X } from "lucide-react";
-import { formatDuration, formatRelativeAge, historyNumber, isEditableElement, SPY_LISTEN_CODE, nextFreeParkSlot, PARK_CODE } from "@/lib/softphone";
+import { BellRing, Clock, LifeBuoy, Mic, MicOff, Pause, Phone, PhoneForwarded, PhoneOff, Play, Plus, X } from "lucide-react";
+import { formatDuration, formatRelativeAge, historyNumber, isEditableElement, SPY_LISTEN_CODE } from "@/lib/softphone";
 import type { LastContact } from "@/lib/cloud-extras";
 import { isNative, nEmit, nListen, setOnTop } from "@/lib/native-sip";
 import { TitleBar } from "@/components/softphone-ui";
@@ -27,7 +26,6 @@ export type CallWindowState = {
   lastContact: LastContact | null;
   condoNotice?: { id: string; condoId: string; message: string } | null;
   colleagues?: { ext: string; name: string }[];
-  occupiedParkSlots?: string[];
   onTop: boolean;
 };
 
@@ -37,55 +35,10 @@ export type CallWindowAction =
   | { type: "hold"; id?: string }
   | { type: "resume"; id: string }
   | { type: "mute" }
-  | { type: "dtmf"; digit: string }
+  | { type: "dtmf"; digit: string; id?: string }
   | { type: "dial"; target: string }
   | { type: "transfer"; id: string; target: string; replaceId?: string }
-  | { type: "park"; id: string; slot: string };
-
-/** Modal de confirmação didática antes de estacionar uma chamada na central (ramal 70). */
-export function ParkCallModal({
-  peer,
-  occupiedSlots = [],
-  onConfirm,
-  onClose,
-}: {
-  peer: string;
-  occupiedSlots?: string[];
-  onConfirm: (slot: string) => void;
-  onClose: () => void;
-}) {
-  const [slot, setSlot] = useState(() => nextFreeParkSlot(occupiedSlots));
-  const cleanSlot = slot.replace(/[^0-9]/g, "");
-  if (typeof document === "undefined") return null;
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-2 backdrop-blur-sm">
-      <div role="dialog" aria-modal="true" aria-labelledby="park-title" className="flex max-h-[calc(100dvh-16px)] w-full max-w-sm flex-col gap-2 overflow-hidden rounded-lg border border-warning/50 bg-card p-3 shadow-xl">
-        <div className="flex shrink-0 items-center justify-between gap-1">
-          <h2 id="park-title" className="flex min-w-0 items-center gap-1 font-display text-xs font-semibold text-foreground">
-            <ParkingSquare size={14} className="shrink-0 text-warning" /> Estacionar chamada?
-          </h2>
-          <Button variant="ghost" size="icon" aria-label="Fechar estacionamento" onClick={onClose} className="h-6 w-6 shrink-0 text-muted-foreground"><X size={14} /></Button>
-        </div>
-        <div className="min-h-0 space-y-2 overflow-y-auto">
-          <p className="break-words text-[11px] leading-snug text-muted-foreground">
-            Enviar <b className="text-foreground">{peer}</b> para espera na central (<b>{PARK_CODE}</b>) e liberar seu ramal?
-          </p>
-          <p className="text-[10px] leading-snug text-muted-foreground">A central escolhe a vaga. Informe a vaga anunciada para avisar a equipe.</p>
-          <div className="grid grid-cols-4 gap-1">
-            {["71", "72", "73"].map((preset) => (
-              <Button key={preset} variant="outline" size="sm" type="button" onClick={() => setSlot(preset)} aria-pressed={cleanSlot === preset} className={`h-7 min-w-0 px-1 text-xs ${cleanSlot === preset ? "border-warning bg-warning/20 text-warning" : "text-muted-foreground"}`}>{preset}</Button>
-            ))}
-            <input value={slot} maxLength={4} onChange={(e) => setSlot(e.target.value.replace(/[^0-9]/g, ""))} aria-label="Número da vaga de estacionamento" placeholder="Outra" className="h-7 w-full min-w-0 rounded-md border border-input bg-background px-1 text-center text-xs text-foreground outline-none focus:border-warning" />
-          </div>
-        </div>
-        <div className="grid shrink-0 grid-cols-2 gap-2">
-          <Button type="button" variant="secondary" size="sm" onClick={onClose} className="px-1">Cancelar</Button>
-          <Button type="button" size="sm" disabled={cleanSlot.length < 2} onClick={() => { onConfirm(cleanSlot); onClose(); }} className="bg-warning px-1 text-primary-foreground hover:bg-warning/90">Estacionar</Button>
-        </div>
-      </div>
-    </div>, document.body,
-  );
-}
+  | { type: "sos"; peer: string };
 
 /** Faixa discreta informando quem falou por último com o número/apartamento atual. */
 export function LastContactStrip({
@@ -140,9 +93,25 @@ function FloatingCallBody({
   const [newDial, setNewDial] = useState(false);
   const [target, setTarget] = useState("");
   const [showTransfer, setShowTransfer] = useState(false);
-  const [showPark, setShowPark] = useState(false);
+  const [sosSent, setSosSent] = useState(false);
+  const [dtmfFlash, setDtmfFlash] = useState(false);
   const selected = state.calls.find((c) => c.id === state.selectedId) || state.calls[0] || null;
   const callState = selected?.state || null;
+  const isSpyCall = !!selected && historyNumber(selected.peer) === SPY_LISTEN_CODE;
+
+  function sendSpyNext() {
+    if (!selected) return;
+    onAction({ type: "dtmf", digit: "*", id: selected.id });
+    setDtmfFlash(true);
+    window.setTimeout(() => setDtmfFlash(false), 650);
+  }
+
+  function requestSos() {
+    if (!selected || sosSent) return;
+    onAction({ type: "sos", peer: selected.peer });
+    setSosSent(true);
+    window.setTimeout(() => setSosSent(false), 5000);
+  }
 
   function dialNow() {
     const clean = target.trim();
@@ -228,9 +197,15 @@ function FloatingCallBody({
                 <PhoneForwarded size={14} />
               </button>
             )}
-            {(callState === "active" || callState === "held") && (
-              <button aria-label="Estacionar" title="Estacionar chamada na central (ramal 70)" onClick={() => setShowPark(true)} className="rounded-full bg-warning/15 p-2 text-warning hover:bg-warning/25">
-                <ParkingSquare size={14} />
+            {(callState === "active" || callState === "held") && !isSpyCall && (
+              <button
+                aria-label="Pedir apoio"
+                title={sosSent ? "Apoio solicitado à supervisão" : "Pedir apoio urgente à supervisão nesta chamada"}
+                disabled={sosSent}
+                onClick={requestSos}
+                className={`rounded-full p-2 transition ${sosSent ? "bg-destructive text-destructive-foreground" : "bg-destructive/15 text-destructive hover:bg-destructive/25"}`}
+              >
+                <LifeBuoy size={14} />
               </button>
             )}
             {callState === "ringing" ? (
@@ -247,8 +222,15 @@ function FloatingCallBody({
         <p className="py-4 text-center text-xs text-muted-foreground">Nenhuma chamada ativa.</p>
       )}
 
-      {selected?.state === "active" && historyNumber(selected.peer) === SPY_LISTEN_CODE && (
-        <Button variant="outline" size="sm" aria-label="Alternar chamada em escuta" title="Enviar * ao Issabel para ouvir a próxima chamada" onClick={() => onAction({ type: "dtmf", digit: "*" })} className="w-full shrink-0 text-primary">* · Próxima chamada</Button>
+      {sosSent && (
+        <p role="status" className="rounded-lg border border-destructive/50 bg-destructive/15 px-2.5 py-1 text-center text-[10px] font-semibold text-destructive">
+          Pedido de apoio enviado à supervisão
+        </p>
+      )}
+      {selected?.state === "active" && isSpyCall && (
+        <Button variant="outline" size="sm" aria-label="Alternar chamada em escuta" title="Enviar * ao Issabel para ouvir a próxima chamada" onClick={sendSpyNext} className={`w-full shrink-0 ${dtmfFlash ? "border-primary bg-primary/20 text-primary" : "text-primary"}`}>
+          {dtmfFlash ? "Sinal * enviado…" : "* · Próxima chamada"}
+        </Button>
       )}
       <LastContactStrip
         info={state.lastContact}
@@ -264,14 +246,6 @@ function FloatingCallBody({
           {...(state.colleagues ? { colleagues: state.colleagues } : {})}
           onTransfer={(id, t, replaceId) => onAction({ type: "transfer", id, target: t, ...(replaceId ? { replaceId } : {}) })}
           onClose={() => setShowTransfer(false)}
-        />
-      )}
-      {showPark && selected && (
-        <ParkCallModal
-          peer={selected.peer}
-          {...(state.occupiedParkSlots ? { occupiedSlots: state.occupiedParkSlots } : {})}
-          onConfirm={(slot) => onAction({ type: "park", id: selected.id, slot })}
-          onClose={() => setShowPark(false)}
         />
       )}
     </div>
@@ -310,11 +284,11 @@ export function CallWindowView() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "*" || e.ctrlKey || e.metaKey || e.altKey || isEditableElement(e.target)) return;
       e.preventDefault();
-      void nEmit("call-action", { type: "dtmf", digit: "*" } satisfies CallWindowAction);
+      void nEmit("call-action", { type: "dtmf", digit: "*", id: selected.id } satisfies CallWindowAction);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selected?.state, selected?.peer]);
+  }, [selected?.id, selected?.state, selected?.peer]);
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-card">
       <TitleBar title={selected ? `Chamada · ${selected.peer}` : "Controle de chamadas"} maximize={false} />

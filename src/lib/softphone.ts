@@ -4,27 +4,11 @@ export const DND_ON_CODE = "*78";
 export const DND_OFF_CODE = "*79";
 /** Liberação de emergência das portas (faciais cadastrados). */
 export const EMERGENCY_CODE = "*2";
-/** Códigos de serviço Issabel/Asterisk: supervisão ChanSpy e estacionamento. */
+/** Código de serviço Issabel/Asterisk: escuta geral ChanSpy (tecla * avança chamadas). */
 export const SPY_LISTEN_CODE = "555";
-export const SPY_WHISPER_PREFIX = "556";
-export const PARK_CODE = "70";
-export const PARK_SLOTS = ["71", "72", "73", "74", "75", "76", "77", "78", "79"] as const;
-export const PARK_TTL_MS = 5 * 60_000;
-
-function cleanDigits(value: string): string {
-  return value.replace(/[^0-9]/g, "").slice(0, 16);
-}
 /** Escuta geral: o Issabel escolhe a chamada; * avança para a próxima. */
 export function spyListenCode(): string {
   return SPY_LISTEN_CODE;
-}
-export function spyWhisperCode(ext: string): string {
-  const clean = cleanDigits(ext);
-  return clean ? `${SPY_WHISPER_PREFIX}${clean}` : "";
-}
-export function nextFreeParkSlot(occupiedSlots: string[]): string {
-  const used = new Set(occupiedSlots.map((s) => s.trim()));
-  return PARK_SLOTS.find((slot) => !used.has(slot)) ?? PARK_SLOTS[0];
 }
 
 export type RingKind = "internal" | "external";
@@ -247,9 +231,7 @@ export function isTrackablePeer(peer: string): boolean {
   const num = historyNumber(peer);
   if (num.length < 2) return false;
   if (num === DND_ON_CODE || num === DND_OFF_CODE || num === EMERGENCY_CODE || num.startsWith("*")) return false;
-  if (num === PARK_CODE || /^7[1-9]$/.test(num)) return false;
   if (num === SPY_LISTEN_CODE) return false;
-  if (/^(555|556)\d{3,}$/.test(num)) return false;
   return true;
 }
 
@@ -266,7 +248,7 @@ export function formatRelativeAge(ageMs: number): string {
 }
 
 /** Auditoria ao vivo via Lovable Cloud (HTTPS / Realtime). */
-export const APP_VERSION = "0.7.0";
+export const APP_VERSION = "0.8.0";
 export const CLOUD_HEARTBEAT_MS = 20_000;
 export const CLOUD_TTL_MS = 50_000;
 const PRESENCE_STATES: readonly Presence[] = ["unknown", "offline", "idle", "ringing", "busy", "dnd"];

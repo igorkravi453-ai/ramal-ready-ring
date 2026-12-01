@@ -49,3 +49,11 @@ export function messageAlert(volume = 100) {
 export function reactionAlert(volume = 100) {
   tone([1046], 0, 0.09, 0.12 * volume / 100);
 }
+/** Pedido de apoio urgente (SOS da ligação): dois pulsos duplos agudos para chamar atenção da supervisão. */
+export function sosAlert(volume = 100) {
+  const v = 0.24 * volume / 100;
+  tone([1175, 1568], 0, 0.14, v);
+  tone([1397, 1760], 0.17, 0.16, v);
+  tone([1175, 1568], 0.38, 0.14, v);
+  tone([1397, 1760], 0.55, 0.22, v);
+}
