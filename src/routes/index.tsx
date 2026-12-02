@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { Phone, PhoneOff, PhoneForwarded, LifeBuoy, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, ShieldCheck, PanelRightClose, PanelRightOpen, LogOut, Power, Plus, Pause, Play, Siren, Bell, BellRing, Pin, History as HistoryIcon, ArrowDownLeft, ArrowUpRight, Search, X, KeyRound, ExternalLink, PictureInPicture2, Users, AlertTriangle } from "lucide-react";
+import { Phone, PhoneOff, PhoneForwarded, LifeBuoy, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, ShieldCheck, PanelRightClose, PanelRightOpen, LogOut, Power, Plus, Pause, Play, Siren, Bell, Pin, History as HistoryIcon, ArrowDownLeft, ArrowUpRight, Search, X, KeyRound, ExternalLink, PictureInPicture2, Users, AlertTriangle } from "lucide-react";
 import { z } from "zod";
 import { APP_VERSION, parsePresence, settlePresence, DND_ON_CODE, DND_OFF_CODE, DND_REASONS, EMERGENCY_CODE, SPY_LISTEN_CODE, classifyRingKind, formatSipFailure, formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, freshCloud, resolveStationPresence, mergeContactsWithCloud, classifyDialKey, isEditableElement, isPhysicalDndReason, findAwayOperators, buildShiftRanking, sanitizeDialPaste, matchCondoNotice, HISTORY_LIMIT, PIN_MAX_ATTEMPTS, isPinLocked, pinLockRemainingMs, recordPinFailure, resetPinGuard, type HistoryEntry, type PinGuardState, type Presence, type SipFailureInfo } from "@/lib/softphone";
 import { publishOperatorPresence, useCloudPresenceMonitor, useCloudPresencePublisher } from "@/lib/cloud-presence";
@@ -8,12 +8,12 @@ import { verifyCentralPin, reportAaDisabled, reportSosCall, recordLastContact, u
 import { acknowledgeInteraction, useOperatorInteractions, type OperatorInteraction } from "@/lib/interactions";
 import { useTeamNotices, useTeamSettings } from "@/lib/team-board";
 import { keyTone, incomingAlert, busyAlert, nudgeAlert, messageAlert, reactionAlert } from "@/lib/sounds";
-import { isNative, nInvoke, nListen, nEmit, setOnTop, flashWindow, openMonitor, closeMonitor, openCallWindow, closeCallWindow } from "@/lib/native-sip";
+import { isNative, nInvoke, nListen, nEmit, setOnTop, flashWindow, openMonitor, closeMonitor, openCallWindow, closeCallWindow, syncWindowDrawers } from "@/lib/native-sip";
 import { Modal, TitleBar, OpsPanel, ContactModal, MonitorView, presenceCounts, DEFAULT_SEMAFORO, type Contact, type Semaforo, type MonitorState } from "@/components/softphone-ui";
 import { CallWindowView, LastContactStrip, WebFloatingCall, CALL_LABEL, type CallStatus, type CallWindowAction, type CallWindowState, type UiCall } from "@/components/call-window";
 import { CentralPinModal } from "@/components/pin-modal";
 import { OperatorAlertBanner } from "@/components/interaction-ui";
-import { OperatorPanelModal, RankingPostIt } from "@/components/operator-panel";
+import { MURAL_DRAWER_WIDTH, MuralDrawerPanel, MuralTab, OperatorPanelModal, RANKING_DRAWER_WIDTH, RankingDrawerPanel, RankingTab } from "@/components/operator-panel";
 import { TransferModal } from "@/components/transfer-popover";
 
 type Search = { view?: "monitor" | "call" };
@@ -116,6 +116,12 @@ function Softphone() {
   const [callFailure, setCallFailure] = useState<{ peer: string; label: string } | null>(null);
   const [confirmAwayReason, setConfirmAwayReason] = useState<string | null>(null);
   const [dismissedNoticeKey, setDismissedNoticeKey] = useState("");
+  const [rankHover, setRankHover] = useState(false);
+  const [rankPin, setRankPin] = useState(false);
+  const [muralHover, setMuralHover] = useState(false);
+  const [muralPin, setMuralPin] = useState(false);
+  const rankLeaveRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const muralLeaveRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const dialInputRef = useRef<HTMLInputElement>(null);
   const lastPasteAtRef = useRef(0);
@@ -462,7 +468,12 @@ function Softphone() {
     .map((c) => ({ ext: c.ext, name: c.name }));
   const callWinState: CallWindowState = {
     calls, selectedId, muted, registered: reg === "registered", ownExt, lastContact,
-    condoNotice: activeCondoNotice && dismissedNoticeKey !== condoNoticeKey ? { id: activeCondoNotice.id, condoId: activeCondoNotice.condoId, message: activeCondoNotice.message } : null,
+    condoNotice: activeCondoNotice
+      ? { id: activeCondoNotice.id, condoId: activeCondoNotice.condoId, message: activeCondoNotice.message, authorName: activeCondoNotice.authorName, createdAt: activeCondoNotice.createdAt }
+      : null,
+    condoNoticeKey,
+    condoNoticeDismissed: !!condoNoticeKey && dismissedNoticeKey === condoNoticeKey,
+    notices: teamNotices,
     colleagues: onlineColleagues,
     onTop: true,
   };
@@ -479,6 +490,7 @@ function Softphone() {
     else if (a.type === "dial") void call(a.target);
     else if (a.type === "transfer") void transferCall(a.id, a.target, a.replaceId);
     else if (a.type === "sos") void triggerSos(a.peer);
+    else if (a.type === "dismissNotice") setDismissedNoticeKey(a.key);
   };
   useEffect(() => {
     if (!native) return;
@@ -487,7 +499,7 @@ function Softphone() {
   }, [native, singleCallMode, calls.length]);
   useEffect(() => {
     if (native && !singleCallMode && calls.length > 0) void nEmit("call-state", callWinRef.current);
-  }, [native, singleCallMode, calls, selectedId, muted, reg, lastContact, activeCondoNotice, dismissedNoticeKey, cloudMonitor.items]);
+  }, [native, singleCallMode, calls, selectedId, muted, reg, lastContact, activeCondoNotice, dismissedNoticeKey, teamNotices, cloudMonitor.items]);
   useEffect(() => {
     if (!isNative()) return;
     const offs = [
@@ -876,15 +888,69 @@ function Softphone() {
   const awayOthers = findAwayOperators(cloudMonitor.items, now, ownExt);
   const ownPhysicalDnd = dnd && isPhysicalDndReason(dndReason);
   const isSelectedSpy = !!selected && historyNumber(selected.peer) === SPY_LISTEN_CODE;
-  const showCondoBanner = !!activeCondoNotice && dismissedNoticeKey !== condoNoticeKey;
+  const hasCondoAlert = !!activeCondoNotice && dismissedNoticeKey !== condoNoticeKey;
+  const muralAutoOpen = hasCondoAlert && singleCallMode;
+  const rankingOpen = !offDuty && (rankHover || rankPin);
+  const muralOpen = !offDuty && (muralAutoOpen || muralHover || muralPin);
+
+  useEffect(() => {
+    if (!offDuty) return;
+    setRankHover(false);
+    setRankPin(false);
+    setMuralHover(false);
+    setMuralPin(false);
+  }, [offDuty]);
+  useEffect(() => () => {
+    if (rankLeaveRef.current) clearTimeout(rankLeaveRef.current);
+    if (muralLeaveRef.current) clearTimeout(muralLeaveRef.current);
+    if (native) void syncWindowDrawers(0, 0);
+  }, [native]);
+  useEffect(() => {
+    if (!native) return;
+    void syncWindowDrawers(rankingOpen ? RANKING_DRAWER_WIDTH : 0, muralOpen ? MURAL_DRAWER_WIDTH : 0);
+  }, [native, rankingOpen, muralOpen]);
+
+  const enterRank = () => { if (rankLeaveRef.current) clearTimeout(rankLeaveRef.current); setRankHover(true); };
+  const leaveRank = () => { if (rankLeaveRef.current) clearTimeout(rankLeaveRef.current); rankLeaveRef.current = setTimeout(() => setRankHover(false), 160); };
+  const toggleRank = () => { if (rankPin) { setRankPin(false); setRankHover(false); } else setRankPin(true); };
+  const closeRank = () => { setRankPin(false); setRankHover(false); };
+
+  const enterMural = () => { if (muralLeaveRef.current) clearTimeout(muralLeaveRef.current); setMuralHover(true); };
+  const leaveMural = () => { if (muralLeaveRef.current) clearTimeout(muralLeaveRef.current); muralLeaveRef.current = setTimeout(() => setMuralHover(false), 160); };
+  const dismissCondoNotice = () => {
+    if (condoNoticeKey) setDismissedNoticeKey(condoNoticeKey);
+    setMuralPin(false);
+    setMuralHover(false);
+  };
+  const toggleMural = () => {
+    if (muralOpen && muralAutoOpen) dismissCondoNotice();
+    else if (muralPin) { setMuralPin(false); setMuralHover(false); }
+    else setMuralPin(true);
+  };
+  const closeMural = () => {
+    if (muralAutoOpen) dismissCondoNotice();
+    else { setMuralPin(false); setMuralHover(false); }
+  };
+
   const iconBtn = "rounded-full p-1 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-30";
   return (
     <div className={`flex flex-col bg-background ${native ? "h-screen overflow-hidden" : "min-h-screen"}`}>
       {native && <TitleBar title={`Softphone${operatorDisplayName ? ` · ${operatorDisplayName}` : ""}`} maximize={false} />}
-      <main className={`flex min-h-0 flex-1 justify-center ${native ? "" : "items-center p-4"}`}>
+      <main className={`flex min-h-0 flex-1 justify-center ${native ? "overflow-hidden" : "items-center p-4"}`}>
         <audio ref={audioRef} autoPlay />
-        <div className={`flex w-full gap-3 ${native ? "h-full" : showPanel ? "max-w-[760px]" : "max-w-[290px]"}`}>
-          <div className={`phone-shell relative flex min-h-0 w-full shrink-0 flex-col overflow-hidden bg-card bg-[radial-gradient(120%_50%_at_50%_0%,color-mix(in_oklch,var(--primary)_10%,transparent),transparent)] p-2.5 ${native ? "h-full" : "h-[min(600px,calc(100dvh-2rem))] max-w-[290px] rounded-3xl border border-border/50 shadow-[var(--shadow-phone)]"}`}>
+        <div className={`flex w-full ${native ? "h-full" : `gap-3 ${showPanel ? "max-w-[760px]" : "max-w-[290px]"}`}`}>
+          {native && rankingOpen && (
+            <aside
+              onMouseEnter={enterRank}
+              onMouseLeave={leaveRank}
+              aria-label="Gaveta do ranking do plantão"
+              className="flex w-[216px] shrink-0 flex-col border-r border-warning/40 bg-card/95 p-2.5"
+            >
+              <RankingDrawerPanel cloudItems={cloudMonitor.items} aliases={stationAliases} ownExt={ownExt} ownCount={callsAnswered} now={now} onClose={closeRank} />
+            </aside>
+          )}
+          <div className={`relative flex min-h-0 ${native ? "h-full min-w-0 flex-1" : "w-full max-w-[290px] shrink-0"}`}>
+            <div className={`phone-shell relative flex min-h-0 w-full flex-col overflow-hidden bg-card bg-[radial-gradient(120%_50%_at_50%_0%,color-mix(in_oklch,var(--primary)_10%,transparent),transparent)] p-2.5 ${native ? "h-full" : "h-[min(600px,calc(100dvh-2rem))] rounded-3xl border border-border/50 shadow-[var(--shadow-phone)]"}`}>
             <header className="flex shrink-0 items-center gap-0.5">
               <div className="min-w-0 flex-1">
                 <p className="truncate font-display text-sm font-semibold text-foreground">
@@ -932,16 +998,6 @@ function Softphone() {
                 <span className="truncate tabular-nums">
                   Fora da sala: <b>{stationAliases[awayOthers[0]!.ext] || awayOthers[0]!.name || awayOthers[0]!.ext}</b> · {awayOthers[0]!.reason} ({formatDuration(now - awayOthers[0]!.since)})
                 </span>
-              </div>
-            )}
-
-            {showCondoBanner && activeCondoNotice && (
-              <div role="alert" className="mt-1 flex shrink-0 items-center justify-between gap-1.5 rounded-lg border border-warning bg-warning/20 px-2 py-1 text-[10px] text-warning">
-                <span className="flex min-w-0 items-center gap-1">
-                  <BellRing size={11} className="shrink-0" />
-                  <span className="truncate"><b>Cond. {activeCondoNotice.condoId}:</b> <span className="text-foreground">{activeCondoNotice.message}</span></span>
-                </span>
-                <button aria-label="Fechar aviso do condomínio" onClick={() => setDismissedNoticeKey(condoNoticeKey)} className="shrink-0 rounded bg-background/80 px-1.5 py-0.5 text-[9px] font-semibold text-foreground">OK</button>
               </div>
             )}
 
@@ -1083,13 +1139,10 @@ function Softphone() {
             {log && <p className="mt-1 shrink-0 truncate text-center text-[10px] text-destructive" title={log}>{log}</p>}
             <button onClick={() => setEmergency(true)} disabled={reg !== "registered" || calls.length >= 4} className="mt-1.5 flex w-full shrink-0 items-center justify-center gap-1.5 rounded-lg bg-destructive py-1.5 text-[11px] font-semibold uppercase tracking-wide text-destructive-foreground shadow transition hover:brightness-110 active:scale-[0.98] disabled:opacity-40"><Siren size={13} /> Liberação de emergência</button>
             {!offDuty && (
-              <RankingPostIt
-                cloudItems={cloudMonitor.items}
-                aliases={stationAliases}
-                ownExt={ownExt}
-                ownCount={callsAnswered}
-                now={now}
-              />
+              <>
+                <RankingTab ownCount={callsAnswered} open={rankingOpen} onClick={toggleRank} onMouseEnter={enterRank} onMouseLeave={leaveRank} />
+                <MuralTab count={teamNotices.length} hasCondoAlert={hasCondoAlert} open={muralOpen} onClick={toggleMural} onMouseEnter={enterMural} onMouseLeave={leaveMural} />
+              </>
             )}
             {offDuty && (
               <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-card/95 p-5 text-center backdrop-blur">
@@ -1119,7 +1172,42 @@ function Softphone() {
                 <button onClick={startShift} className="flex items-center gap-2 rounded-xl bg-success px-5 py-2.5 text-sm font-medium text-success-foreground shadow-lg transition active:scale-95"><Phone size={16} /> Iniciar plantão</button>
               </div>
             )}
+            </div>
+            {!native && rankingOpen && (
+              <aside
+                onMouseEnter={enterRank}
+                onMouseLeave={leaveRank}
+                aria-label="Gaveta do ranking do plantão"
+                className="absolute left-7 top-1/2 z-30 flex max-h-[82%] w-[216px] max-w-[calc(100%-2.25rem)] -translate-y-1/2 flex-col sm:left-auto sm:right-full sm:max-w-none sm:pr-1.5"
+              >
+                <div className="flex min-h-0 flex-1 flex-col rounded-2xl border border-warning/50 bg-card/95 p-2.5 shadow-xl backdrop-blur">
+                  <RankingDrawerPanel cloudItems={cloudMonitor.items} aliases={stationAliases} ownExt={ownExt} ownCount={callsAnswered} now={now} onClose={closeRank} />
+                </div>
+              </aside>
+            )}
+            {!native && muralOpen && (
+              <aside
+                onMouseEnter={enterMural}
+                onMouseLeave={leaveMural}
+                aria-label="Gaveta do mural de avisos"
+                className="absolute right-7 top-1/2 z-30 flex max-h-[82%] w-[228px] max-w-[calc(100%-2.25rem)] -translate-y-1/2 flex-col sm:left-full sm:right-auto sm:max-w-none sm:pl-1.5"
+              >
+                <div className="flex min-h-0 flex-1 flex-col rounded-2xl border border-warning/50 bg-card/95 p-2.5 shadow-xl backdrop-blur">
+                  <MuralDrawerPanel activeCondoNotice={activeCondoNotice} condoDismissed={!hasCondoAlert} notices={teamNotices} now={now} onDismissCondo={dismissCondoNotice} onClose={closeMural} />
+                </div>
+              </aside>
+            )}
           </div>
+          {native && muralOpen && (
+            <aside
+              onMouseEnter={enterMural}
+              onMouseLeave={leaveMural}
+              aria-label="Gaveta do mural de avisos"
+              className="flex w-[228px] shrink-0 flex-col border-l border-warning/40 bg-card/95 p-2.5"
+            >
+              <MuralDrawerPanel activeCondoNotice={activeCondoNotice} condoDismissed={!hasCondoAlert} notices={teamNotices} now={now} onDismissCondo={dismissCondoNotice} onClose={closeMural} />
+            </aside>
+          )}
           {showPanel && (
             <OpsPanel contacts={mergedContacts} pres={mergedPres} presSince={mergedSince} dndReasons={mergedReasons} aa={mergedAa} activeCalls={mergedActiveCalls} callsAnswered={mergedCallsAnswered} stationOrder={stationOrder} stationAliases={stationAliases} cloudLive={cloudMonitor.live} senderExt={ownExt} senderName={senderName} now={now} semaforo={semaforo} registered={reg === "registered"} spyActive={spyActive}
               onCall={(ext) => dialRef.current(ext)} onSpyNext={() => { keyTone("*", volume); sendCallDigit("*"); }} onAdd={() => setNewC(true)} onRemove={(id) => saveContacts(contacts.filter((c) => c.id !== id))} onOrderChange={saveStationOrder} onRename={saveStationAlias} />

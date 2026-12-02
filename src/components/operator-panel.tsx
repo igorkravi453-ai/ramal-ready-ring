@@ -195,72 +195,212 @@ export function OperatorPanelModal({
   );
 }
 
-/** Aba lateral estilo post-it com ranking do plantão ao passar o mouse ou clicar. */
-export function RankingPostIt({
+export const RANKING_DRAWER_WIDTH = 216;
+export const MURAL_DRAWER_WIDTH = 228;
+
+/** Aba lateral esquerda estilo post-it para abrir o ranking para fora do telefone. */
+export function RankingTab({
+  ownCount,
+  open,
+  onClick,
+  onMouseEnter,
+  onMouseLeave,
+}: {
+  ownCount: number;
+  open: boolean;
+  onClick: () => void;
+  onMouseEnter: () => void;
+  onMouseLeave: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label="Ranking do plantão"
+      aria-expanded={open}
+      onClick={onClick}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
+      title="Passe o mouse ou clique para ver o ranking do plantão"
+      className={`absolute left-0 top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-0.5 rounded-r-lg border border-l-0 px-1 py-1.5 text-[9px] font-bold shadow transition ${open ? "border-warning bg-warning/35 text-warning" : "border-warning/60 bg-warning/20 text-warning hover:bg-warning/30"}`}
+    >
+      <Trophy size={11} />
+      <span className="font-display tabular-nums leading-none">{ownCount}</span>
+    </button>
+  );
+}
+
+/** Conteúdo da gaveta lateral de ranking do plantão (abre para fora sem cobrir o teclado). */
+export function RankingDrawerPanel({
   cloudItems,
   aliases,
   ownExt,
   ownCount,
   now,
+  onClose,
 }: {
   cloudItems: Record<string, CloudPresence>;
   aliases: Record<string, string>;
   ownExt: string;
   ownCount: number;
   now: number;
+  onClose?: () => void;
 }) {
-  const [hovered, setHovered] = useState(false);
-  const [pinned, setPinned] = useState(false);
   const ranking = buildShiftRanking(cloudItems, now, aliases);
-  const visible = ranking;
-  const open = hovered || pinned;
-
   return (
-    <div
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-      className="absolute left-0 top-1/2 z-30 flex -translate-y-1/2 items-center"
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex items-center justify-between gap-1">
+        <p className="flex items-center gap-1 font-display text-xs font-semibold text-warning">
+          <Trophy size={12} /> Ranking do plantão
+        </p>
+        {onClose && (
+          <button type="button" aria-label="Fechar ranking" onClick={onClose} className="rounded p-0.5 text-muted-foreground hover:bg-secondary hover:text-foreground">
+            <X size={12} />
+          </button>
+        )}
+      </div>
+      {ranking.length === 0 ? (
+        <p className="py-4 text-center text-[10px] text-muted-foreground">Sem operadores no plantão.</p>
+      ) : (
+        <ol className="mt-2 min-h-0 flex-1 space-y-1 overflow-y-auto">
+          {ranking.map((r, i) => (
+            <li
+              key={r.ext}
+              className={`flex items-center justify-between gap-1.5 rounded-lg px-2 py-1 text-[11px] ${r.ext === ownExt ? "bg-primary/15 font-semibold text-foreground ring-1 ring-primary/30" : "bg-secondary/50 text-foreground"}`}
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className={`w-4 shrink-0 text-center font-display text-[10px] font-bold ${i === 0 ? "text-warning" : "text-muted-foreground"}`}>{i + 1}º</span>
+                <span className="truncate">{r.name}</span>
+              </span>
+              <span className="shrink-0 font-display text-xs font-bold tabular-nums text-primary">{r.callsAnswered}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+      <div className="mt-2 shrink-0 border-t border-border pt-1.5 text-[10px] text-muted-foreground">
+        <span>Você: <b className="text-foreground tabular-nums">{ownCount}</b></span>
+      </div>
+    </div>
+  );
+}
+
+/** Aba lateral direita estilo post-it para o mural de avisos (pulsa quando há alerta do condomínio em chamada). */
+export function MuralTab({
+  count,
+  hasCondoAlert,
+  open,
+  onClick,
+  onMouseEnter,
+  onMouseLeave,
+}: {
+  count: number;
+  hasCondoAlert: boolean;
+  open: boolean;
+  onClick: () => void;
+  onMouseEnter: () => void;
+  onMouseLeave: () => void;
+}) {
+  const tone = hasCondoAlert
+    ? "border-warning bg-warning/35 text-warning animate-pulse ring-1 ring-warning/60"
+    : count > 0 || open
+      ? "border-warning/60 bg-warning/20 text-warning hover:bg-warning/30"
+      : "border-border bg-secondary/70 text-muted-foreground hover:bg-secondary hover:text-foreground";
+  return (
+    <button
+      type="button"
+      aria-label="Mural de avisos"
+      aria-expanded={open}
+      onClick={onClick}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
+      title={hasCondoAlert ? "Alerta do condomínio em atendimento! Clique para ver" : "Passe o mouse ou clique para ver os avisos do mural"}
+      className={`absolute right-0 top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-0.5 rounded-l-lg border border-r-0 px-1 py-1.5 text-[9px] font-bold shadow transition ${tone}`}
     >
-      <button
-        type="button"
-        aria-label="Ranking do plantão"
-        onClick={() => { if (pinned) { setPinned(false); setHovered(false); } else setPinned(true); }}
-        title="Passe o mouse ou clique para ver o ranking do plantão"
-        className="flex flex-col items-center gap-0.5 rounded-r-lg border border-l-0 border-warning/60 bg-warning/20 px-1 py-1.5 text-[9px] font-bold text-warning shadow transition hover:bg-warning/30"
-      >
-        <Trophy size={11} />
-        <span className="font-display tabular-nums leading-none">{ownCount}</span>
-      </button>
-      {open && (
-        <div className="ml-0.5 w-52 rounded-r-2xl border border-l-0 border-warning/50 bg-card/95 p-2.5 shadow-xl backdrop-blur">
-          <div className="flex items-center justify-between gap-1">
-            <p className="flex items-center gap-1 font-display text-xs font-semibold text-warning">
-              <Trophy size={12} /> Ranking do plantão
+      {hasCondoAlert ? <BellRing size={11} className="animate-bounce" /> : <Megaphone size={11} />}
+      <span className="font-display tabular-nums leading-none">{hasCondoAlert ? "!" : count}</span>
+    </button>
+  );
+}
+
+/** Conteúdo da gaveta lateral de mural de avisos (destaca o condomínio em chamada sem espremer o discador). */
+export function MuralDrawerPanel({
+  activeCondoNotice,
+  condoDismissed,
+  notices,
+  now,
+  onDismissCondo,
+  onClose,
+}: {
+  activeCondoNotice: { id: string; condoId: string; message: string; authorName?: string; createdAt?: number } | null;
+  condoDismissed: boolean;
+  notices: TeamNotice[];
+  now: number;
+  onDismissCondo?: () => void;
+  onClose?: () => void;
+}) {
+  const otherNotices = activeCondoNotice ? notices.filter((n) => n.id !== activeCondoNotice.id) : notices;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
+      <div className="flex shrink-0 items-center justify-between gap-1">
+        <p className="flex items-center gap-1 font-display text-xs font-semibold text-warning">
+          {activeCondoNotice && !condoDismissed ? <BellRing size={12} className="animate-bounce" /> : <Megaphone size={12} />}
+          Mural de avisos
+        </p>
+        {onClose && (
+          <button type="button" aria-label="Fechar mural lateral" onClick={onClose} className="rounded p-0.5 text-muted-foreground hover:bg-secondary hover:text-foreground">
+            <X size={12} />
+          </button>
+        )}
+      </div>
+
+      {activeCondoNotice && (
+        <div role="alert" className={`shrink-0 rounded-xl border p-2.5 ${condoDismissed ? "border-warning/40 bg-warning/10" : "border-warning bg-warning/20 ring-1 ring-warning/50"}`}>
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="flex items-center gap-1 rounded bg-warning/30 px-1.5 py-0.5 text-[10px] font-bold text-warning">
+              <BellRing size={10} /> Cond. {activeCondoNotice.condoId}
+            </span>
+            {!condoDismissed && onDismissCondo && (
+              <button
+                type="button"
+                aria-label="Ciente do aviso do condomínio"
+                onClick={onDismissCondo}
+                className="rounded-md bg-warning px-2 py-0.5 text-[10px] font-semibold text-warning-foreground shadow-sm transition hover:brightness-110"
+              >
+                Ciente
+              </button>
+            )}
+          </div>
+          <p className="mt-1.5 whitespace-pre-wrap break-words text-xs font-medium leading-snug text-foreground">
+            {activeCondoNotice.message}
+          </p>
+          {activeCondoNotice.authorName && (
+            <p className="mt-1 text-[9px] text-muted-foreground">
+              {activeCondoNotice.authorName}{activeCondoNotice.createdAt ? ` · ${formatRelativeAge(now - activeCondoNotice.createdAt)}` : ""}
             </p>
-          </div>
-          {visible.length === 0 ? (
-            <p className="py-3 text-center text-[10px] text-muted-foreground">Sem operadores no plantão.</p>
-          ) : (
-            <ol className="mt-1.5 max-h-48 space-y-1 overflow-y-auto">
-              {visible.map((r, i) => (
-                <li
-                  key={r.ext}
-                  className={`flex items-center justify-between gap-1.5 rounded-lg px-2 py-1 text-[11px] ${r.ext === ownExt ? "bg-primary/15 font-semibold text-foreground ring-1 ring-primary/30" : "bg-secondary/50 text-foreground"}`}
-                >
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <span className={`w-4 shrink-0 text-center font-display text-[10px] font-bold ${i === 0 ? "text-warning" : "text-muted-foreground"}`}>{i + 1}º</span>
-                    <span className="truncate">{r.name}</span>
-                  </span>
-                  <span className="shrink-0 font-display text-xs font-bold tabular-nums text-primary">{r.callsAnswered}</span>
-                </li>
-              ))}
-            </ol>
           )}
-          <div className="mt-2 border-t border-border pt-1.5 text-[10px] text-muted-foreground">
-            <span>Você: <b className="text-foreground tabular-nums">{ownCount}</b></span>
-          </div>
         </div>
       )}
+
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {otherNotices.length === 0 ? (
+          !activeCondoNotice && <p className="py-4 text-center text-[10px] text-muted-foreground">Nenhum aviso ativo no mural.</p>
+        ) : (
+          <ul className="space-y-1.5">
+            {otherNotices.map((n) => (
+              <li key={n.id} className="rounded-xl border border-warning/35 bg-warning/10 px-2.5 py-2">
+                <div className="flex items-center justify-between gap-1 text-[10px]">
+                  {n.condoId ? (
+                    <span className="rounded bg-warning/25 px-1.5 py-0.5 font-semibold text-warning">Cond. {n.condoId}</span>
+                  ) : (
+                    <span className="font-semibold text-warning">Aviso geral</span>
+                  )}
+                  <span className="truncate text-[9px] text-muted-foreground">{formatRelativeAge(now - n.createdAt)}</span>
+                </div>
+                <p className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-snug text-foreground">{n.message}</p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </div>
   );
 }

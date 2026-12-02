@@ -1,10 +1,12 @@
 import { Button } from "@/components/ui/button";
 import { useEffect, useRef, useState } from "react";
-import { BellRing, Clock, LifeBuoy, Mic, MicOff, Pause, Phone, PhoneForwarded, PhoneOff, Play, Plus, X } from "lucide-react";
+import { Clock, LifeBuoy, Mic, MicOff, Pause, Phone, PhoneForwarded, PhoneOff, Play, Plus, X } from "lucide-react";
 import { formatDuration, formatRelativeAge, historyNumber, isEditableElement, SPY_LISTEN_CODE } from "@/lib/softphone";
 import type { LastContact } from "@/lib/cloud-extras";
-import { isNative, nEmit, nListen, setOnTop } from "@/lib/native-sip";
+import type { TeamNotice } from "@/lib/team-board";
+import { isNative, isWindowDrawerExpanded, nEmit, nListen, setOnTop, syncWindowDrawers } from "@/lib/native-sip";
 import { TitleBar } from "@/components/softphone-ui";
+import { MURAL_DRAWER_WIDTH, MuralDrawerPanel, MuralTab } from "@/components/operator-panel";
 import { TransferModal } from "@/components/transfer-popover";
 import { clampCallPosition, NATIVE_CALL_POSITION_KEY, WEB_CALL_POSITION_KEY, readCallPosition, saveCallPosition } from "@/lib/call-position";
 
@@ -24,7 +26,10 @@ export type CallWindowState = {
   registered: boolean;
   ownExt: string;
   lastContact: LastContact | null;
-  condoNotice?: { id: string; condoId: string; message: string } | null;
+  condoNotice?: { id: string; condoId: string; message: string; authorName?: string; createdAt?: number } | null;
+  condoNoticeKey?: string;
+  condoNoticeDismissed?: boolean;
+  notices?: TeamNotice[];
   colleagues?: { ext: string; name: string }[];
   onTop: boolean;
 };
@@ -38,7 +43,8 @@ export type CallWindowAction =
   | { type: "dtmf"; digit: string; id?: string }
   | { type: "dial"; target: string }
   | { type: "transfer"; id: string; target: string; replaceId?: string }
-  | { type: "sos"; peer: string };
+  | { type: "sos"; peer: string }
+  | { type: "dismissNotice"; key: string };
 
 /** Faixa discreta informando quem falou por último com o número/apartamento atual. */
 export function LastContactStrip({
@@ -123,14 +129,6 @@ function FloatingCallBody({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2 p-2.5">
-      {state.condoNotice && (
-        <div role="alert" className="flex items-start gap-1.5 rounded-lg border border-warning bg-warning/20 px-2.5 py-1.5 text-[11px] text-warning">
-          <BellRing size={13} className="mt-0.5 shrink-0" />
-          <span className="min-w-0 flex-1 leading-tight">
-            <b>Cond. {state.condoNotice.condoId}:</b> <span className="text-foreground">{state.condoNotice.message}</span>
-          </span>
-        </div>
-      )}
       <div className="flex gap-1 rounded-xl bg-background/60 p-1" aria-label="Linhas ativas">
         {state.calls.map((c, n) => (
           <button
@@ -253,11 +251,45 @@ function FloatingCallBody({
 }
 
 /** Janela flutuante independente do Tauri (/?view=call). */
+function useCallMuralDrawer(state: CallWindowState, onAction: (a: CallWindowAction) => void) {
+  const [hovered, setHovered] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const leaveRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const notices = state.notices || [];
+  const activeNotice = state.condoNotice || null;
+  const dismissed = !!state.condoNoticeDismissed;
+  const hasCondoAlert = !!activeNotice && !dismissed;
+  const hasMural = !!activeNotice || notices.length > 0;
+  const open = hasMural && (hasCondoAlert || hovered || pinned);
+
+  useEffect(() => () => { if (leaveRef.current) clearTimeout(leaveRef.current); }, []);
+  const enter = () => { if (leaveRef.current) clearTimeout(leaveRef.current); setHovered(true); };
+  const leave = () => { if (leaveRef.current) clearTimeout(leaveRef.current); leaveRef.current = setTimeout(() => setHovered(false), 160); };
+  const toggle = () => {
+    if (open && !hasCondoAlert) { setPinned(false); setHovered(false); }
+    else if (open && hasCondoAlert) { dismiss(); }
+    else { setPinned(true); }
+  };
+  const dismiss = () => {
+    if (state.condoNoticeKey) onAction({ type: "dismissNotice", key: state.condoNoticeKey });
+    setPinned(false);
+    setHovered(false);
+  };
+  const close = () => {
+    if (hasCondoAlert && state.condoNoticeKey) onAction({ type: "dismissNotice", key: state.condoNoticeKey });
+    setPinned(false);
+    setHovered(false);
+  };
+  return { notices, activeNotice, dismissed, hasCondoAlert, hasMural, open, enter, leave, toggle, dismiss, close };
+}
+
 export function CallWindowView() {
   const [st, setSt] = useState<CallWindowState>({
     calls: [], selectedId: null, muted: false, registered: false, ownExt: "", lastContact: null, onTop: true,
   });
   const [now, setNow] = useState(() => Date.now());
+  const emitAction = (a: CallWindowAction) => { void nEmit("call-action", a); };
+  const mural = useCallMuralDrawer(st, emitAction);
 
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
   useEffect(() => {
@@ -269,10 +301,17 @@ export function CallWindowView() {
   useEffect(() => { setOnTop(st.onTop); }, [st.onTop]);
   useEffect(() => {
     if (!isNative()) return;
+    void syncWindowDrawers(0, mural.open ? MURAL_DRAWER_WIDTH : 0);
+  }, [mural.open]);
+  useEffect(() => () => { if (isNative()) void syncWindowDrawers(0, 0); }, []);
+  useEffect(() => {
+    if (!isNative()) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void import("@tauri-apps/api/window").then(async ({ getCurrentWindow }) => {
-      const off = await getCurrentWindow().onMoved(({ payload }) => saveCallPosition(NATIVE_CALL_POSITION_KEY, payload));
+      const off = await getCurrentWindow().onMoved(({ payload }) => {
+        if (!isWindowDrawerExpanded()) saveCallPosition(NATIVE_CALL_POSITION_KEY, payload);
+      });
       if (disposed) off(); else unlisten = off;
     });
     return () => { disposed = true; unlisten?.(); };
@@ -292,7 +331,37 @@ export function CallWindowView() {
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-card">
       <TitleBar title={selected ? `Chamada · ${selected.peer}` : "Controle de chamadas"} maximize={false} />
-      <FloatingCallBody state={st} now={now} onAction={(a) => { void nEmit("call-action", a); }} />
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          <FloatingCallBody state={st} now={now} onAction={emitAction} />
+          {mural.hasMural && (
+            <MuralTab
+              count={mural.notices.length}
+              hasCondoAlert={mural.hasCondoAlert}
+              open={mural.open}
+              onClick={mural.toggle}
+              onMouseEnter={mural.enter}
+              onMouseLeave={mural.leave}
+            />
+          )}
+        </div>
+        {mural.open && (
+          <aside
+            onMouseEnter={mural.enter}
+            onMouseLeave={mural.leave}
+            className="flex w-[228px] shrink-0 flex-col border-l border-warning/40 bg-card/95 p-2.5"
+          >
+            <MuralDrawerPanel
+              activeCondoNotice={mural.activeNotice}
+              condoDismissed={mural.dismissed}
+              notices={mural.notices}
+              now={now}
+              onDismissCondo={mural.dismiss}
+              onClose={mural.close}
+            />
+          </aside>
+        )}
+      </div>
     </div>
   );
 }
@@ -313,6 +382,8 @@ export function WebFloatingCall({
   const positionRef = useRef(pos);
   const windowRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ dx: number; dy: number } | null>(null);
+  const mural = useCallMuralDrawer(state, onAction);
+  const flipMuralLeft = typeof window !== "undefined" && pos.x + 330 + MURAL_DRAWER_WIDTH + 16 > window.innerWidth;
 
   useEffect(() => {
     const applyPosition = (next: { x: number; y: number }) => {
@@ -340,20 +411,50 @@ export function WebFloatingCall({
     <div
       ref={windowRef}
       style={{ left: pos.x, top: pos.y }}
-      className="fixed z-40 w-[330px] max-w-[calc(100vw-16px)] overflow-hidden rounded-2xl border border-primary/40 bg-card shadow-2xl"
+      className="fixed z-40 w-[330px] max-w-[calc(100vw-16px)]"
       role="dialog"
       aria-label="Janela flutuante de chamadas"
     >
-      <div
-        onMouseDown={(e) => { dragRef.current = { dx: e.clientX - pos.x, dy: e.clientY - pos.y }; }}
-        className="flex cursor-move select-none items-center justify-between border-b border-border bg-secondary/70 px-3 py-1.5"
-      >
-        <span className="text-[11px] font-semibold text-foreground">Controle de chamadas (arraste)</span>
-        <button onClick={onDock} title="Voltar para o modo chamada única" aria-label="Encaixar no telefone" className="rounded p-0.5 text-muted-foreground hover:text-foreground">
-          <X size={13} />
-        </button>
+      <div className="relative overflow-hidden rounded-2xl border border-primary/40 bg-card shadow-2xl">
+        <div
+          onMouseDown={(e) => { dragRef.current = { dx: e.clientX - pos.x, dy: e.clientY - pos.y }; }}
+          className="flex cursor-move select-none items-center justify-between border-b border-border bg-secondary/70 px-3 py-1.5"
+        >
+          <span className="text-[11px] font-semibold text-foreground">Controle de chamadas (arraste)</span>
+          <button onClick={onDock} title="Voltar para o modo chamada única" aria-label="Encaixar no telefone" className="rounded p-0.5 text-muted-foreground hover:text-foreground">
+            <X size={13} />
+          </button>
+        </div>
+        <FloatingCallBody state={state} now={now} onAction={onAction} />
+        {mural.hasMural && (
+          <MuralTab
+            count={mural.notices.length}
+            hasCondoAlert={mural.hasCondoAlert}
+            open={mural.open}
+            onClick={mural.toggle}
+            onMouseEnter={mural.enter}
+            onMouseLeave={mural.leave}
+          />
+        )}
       </div>
-      <FloatingCallBody state={state} now={now} onAction={onAction} />
+      {mural.open && (
+        <aside
+          onMouseEnter={mural.enter}
+          onMouseLeave={mural.leave}
+          className={`absolute top-0 z-30 flex max-h-[260px] w-[228px] flex-col ${flipMuralLeft ? "right-full pr-1.5" : "left-full pl-1.5"}`}
+        >
+          <div className="flex min-h-0 flex-1 flex-col rounded-2xl border border-warning/50 bg-card/95 p-2.5 shadow-xl backdrop-blur">
+            <MuralDrawerPanel
+              activeCondoNotice={mural.activeNotice}
+              condoDismissed={mural.dismissed}
+              notices={mural.notices}
+              now={now}
+              onDismissCondo={mural.dismiss}
+              onClose={mural.close}
+            />
+          </div>
+        </aside>
+      )}
     </div>
   );
 }
