@@ -21,21 +21,19 @@ export function clampCallPosition(position: CallPosition, bounds: ScreenBounds, 
   };
 }
 
-/** Calcula posição e largura da janela ao abrir gavetas laterais sem cortar na borda do monitor. */
-export function computeDrawerWindowRect(
-  base: WindowRect,
-  leftExtra: number,
-  rightExtra: number,
+/** Positions only the attached panel; returns null when there is no room on the left. */
+export function computeAttachedPanelRect(
+  owner: WindowRect,
+  scale: number,
   bounds: ScreenBounds | null,
-): WindowRect {
-  const left = Math.max(0, Math.round(leftExtra));
-  const right = Math.max(0, Math.round(rightExtra));
-  const width = base.width + left + right;
-  const desiredX = base.x - left;
-  const x = bounds
-    ? Math.max(bounds.x, Math.min(desiredX, bounds.x + Math.max(0, bounds.width - width)))
-    : desiredX;
-  return { x, y: base.y, width, height: base.height };
+): WindowRect | null {
+  const width = Math.round(228 * scale);
+  const height = Math.min(owner.height, Math.round(400 * scale), bounds?.height ?? Infinity);
+  const target = bounds
+    ? clampCallPosition({ x: owner.x - width, y: owner.y }, bounds, { width, height })
+    : { x: owner.x - width, y: owner.y };
+  if (target.x + width > owner.x) return null;
+  return { ...target, width, height };
 }
 
 export function readCallPosition(key: string): CallPosition | null {

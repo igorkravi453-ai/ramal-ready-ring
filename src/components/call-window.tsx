@@ -1,12 +1,14 @@
+import { AttachedDrawer } from "@/components/attached-drawer";
+import type { CallResult } from "@/lib/call-result";
 import { Button } from "@/components/ui/button";
 import { useEffect, useRef, useState } from "react";
 import { Clock, LifeBuoy, Mic, MicOff, Pause, Phone, PhoneForwarded, PhoneOff, Play, Plus, X } from "lucide-react";
 import { formatDuration, formatRelativeAge, historyNumber, isEditableElement, SPY_LISTEN_CODE } from "@/lib/softphone";
 import type { LastContact } from "@/lib/cloud-extras";
 import type { TeamNotice } from "@/lib/team-board";
-import { isNative, isWindowDrawerExpanded, nEmit, nListen, setOnTop, syncWindowDrawers } from "@/lib/native-sip";
+import { isNative, nEmit, nListen, setOnTop } from "@/lib/native-sip";
 import { TitleBar } from "@/components/softphone-ui";
-import { MURAL_DRAWER_WIDTH, MuralDrawerPanel, MuralTab } from "@/components/operator-panel";
+import { MuralDrawerPanel, MuralTab } from "@/components/operator-panel";
 import { TransferModal } from "@/components/transfer-popover";
 import { clampCallPosition, NATIVE_CALL_POSITION_KEY, WEB_CALL_POSITION_KEY, readCallPosition, saveCallPosition } from "@/lib/call-position";
 
@@ -20,6 +22,7 @@ export const CALL_LABEL: Record<CallStatus, string> = {
 };
 
 export type CallWindowState = {
+  result?: CallResult | null;
   calls: UiCall[];
   selectedId: string | null;
   muted: boolean;
@@ -40,6 +43,7 @@ export type CallWindowAction =
   | { type: "hold"; id?: string }
   | { type: "resume"; id: string }
   | { type: "mute" }
+  | { type: "dismissResult" }
   | { type: "dtmf"; digit: string; id?: string }
   | { type: "dial"; target: string }
   | { type: "transfer"; id: string; target: string; replaceId?: string }
@@ -216,6 +220,14 @@ function FloatingCallBody({
             )}
           </div>
         </div>
+      ) : state.result ? (
+        <div role="status" className="flex min-h-0 flex-col gap-2 rounded-lg border border-border bg-secondary/40 p-2">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0"><p className="truncate font-display text-base font-semibold">{state.result.peer}</p><p className={`break-words text-xs ${state.result.failed ? "text-destructive" : "text-muted-foreground"}`}>{state.result.label}</p></div>
+            <Button size="icon" variant="ghost" aria-label="Fechar resultado da chamada" onClick={() => onAction({ type: "dismissResult" })}><X size={14} /></Button>
+          </div>
+          <Button size="sm" disabled={!state.registered || state.calls.length >= 4} aria-label="Tentar novamente" onClick={() => { if (state.result) onAction({ type: "dial", target: state.result.peer }); }} className="bg-success text-success-foreground hover:bg-success/90"><Phone size={14} /> Tentar novamente</Button>
+        </div>
       ) : (
         <p className="py-4 text-center text-xs text-muted-foreground">Nenhuma chamada ativa.</p>
       )}
@@ -264,7 +276,7 @@ function useCallMuralDrawer(state: CallWindowState, onAction: (a: CallWindowActi
 
   useEffect(() => () => { if (leaveRef.current) clearTimeout(leaveRef.current); }, []);
   const enter = () => { if (leaveRef.current) clearTimeout(leaveRef.current); setHovered(true); };
-  const leave = () => { if (leaveRef.current) clearTimeout(leaveRef.current); leaveRef.current = setTimeout(() => setHovered(false), 160); };
+  const leave = () => { if (leaveRef.current) clearTimeout(leaveRef.current); leaveRef.current = setTimeout(() => setHovered(false), isNative() ? 650 : 160); };
   const toggle = () => {
     if (open && !hasCondoAlert) { setPinned(false); setHovered(false); }
     else if (open && hasCondoAlert) { dismiss(); }
@@ -301,16 +313,11 @@ export function CallWindowView() {
   useEffect(() => { setOnTop(st.onTop); }, [st.onTop]);
   useEffect(() => {
     if (!isNative()) return;
-    void syncWindowDrawers(0, mural.open ? MURAL_DRAWER_WIDTH : 0);
-  }, [mural.open]);
-  useEffect(() => () => { if (isNative()) void syncWindowDrawers(0, 0); }, []);
-  useEffect(() => {
-    if (!isNative()) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void import("@tauri-apps/api/window").then(async ({ getCurrentWindow }) => {
       const off = await getCurrentWindow().onMoved(({ payload }) => {
-        if (!isWindowDrawerExpanded()) saveCallPosition(NATIVE_CALL_POSITION_KEY, payload);
+        saveCallPosition(NATIVE_CALL_POSITION_KEY, payload);
       });
       if (disposed) off(); else unlisten = off;
     });
@@ -330,7 +337,7 @@ export function CallWindowView() {
   }, [selected?.id, selected?.state, selected?.peer]);
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-card">
-      <TitleBar title={selected ? `Chamada · ${selected.peer}` : "Controle de chamadas"} maximize={false} />
+      <TitleBar title={selected ? `Chamada · ${selected.peer}` : st.result ? `Resultado · ${st.result.peer}` : "Controle de chamadas"} maximize={false} />
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <FloatingCallBody state={st} now={now} onAction={emitAction} />
@@ -345,22 +352,8 @@ export function CallWindowView() {
             />
           )}
         </div>
-        {mural.open && (
-          <aside
-            onMouseEnter={mural.enter}
-            onMouseLeave={mural.leave}
-            className="flex w-[228px] shrink-0 flex-col border-l border-warning/40 bg-card/95 p-2.5"
-          >
-            <MuralDrawerPanel
-              activeCondoNotice={mural.activeNotice}
-              condoDismissed={mural.dismissed}
-              notices={mural.notices}
-              now={now}
-              onDismissCondo={mural.dismiss}
-              onClose={mural.close}
-            />
-          </aside>
-        )}
+        {mural.open && <AttachedDrawer data={{ kind: "mural", activeCondoNotice: mural.activeNotice, condoDismissed: mural.dismissed, notices: mural.notices, now }} onEnter={mural.enter} onLeave={mural.leave} onClose={mural.close} onDismiss={mural.dismiss} />}
+
       </div>
     </div>
   );
@@ -383,7 +376,7 @@ export function WebFloatingCall({
   const windowRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ dx: number; dy: number } | null>(null);
   const mural = useCallMuralDrawer(state, onAction);
-  const flipMuralLeft = typeof window !== "undefined" && pos.x + 330 + MURAL_DRAWER_WIDTH + 16 > window.innerWidth;
+
 
   useEffect(() => {
     const applyPosition = (next: { x: number; y: number }) => {
@@ -441,7 +434,7 @@ export function WebFloatingCall({
         <aside
           onMouseEnter={mural.enter}
           onMouseLeave={mural.leave}
-          className={`absolute top-0 z-30 flex max-h-[260px] w-[228px] flex-col ${flipMuralLeft ? "right-full pr-1.5" : "left-full pl-1.5"}`}
+          className="absolute right-full top-0 z-30 flex max-h-[260px] w-[228px] flex-col pr-1.5"
         >
           <div className="flex min-h-0 flex-1 flex-col rounded-2xl border border-warning/50 bg-card/95 p-2.5 shadow-xl backdrop-blur">
             <MuralDrawerPanel

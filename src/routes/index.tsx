@@ -1,3 +1,6 @@
+import { Button } from "@/components/ui/button";
+import { AttachedDrawer, AttachedDrawerView } from "@/components/attached-drawer";
+import { makeCallResult, shouldSendDialerDtmf, type CallResult } from "@/lib/call-result";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { Phone, PhoneOff, PhoneForwarded, LifeBuoy, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, ShieldCheck, PanelRightClose, PanelRightOpen, LogOut, Power, Plus, Pause, Play, Siren, Bell, Pin, History as HistoryIcon, ArrowDownLeft, ArrowUpRight, Search, X, KeyRound, ExternalLink, PictureInPicture2, Users, AlertTriangle } from "lucide-react";
@@ -8,17 +11,17 @@ import { verifyCentralPin, reportAaDisabled, reportSosCall, recordLastContact, u
 import { acknowledgeInteraction, useOperatorInteractions, type OperatorInteraction } from "@/lib/interactions";
 import { useTeamNotices, useTeamSettings } from "@/lib/team-board";
 import { keyTone, incomingAlert, busyAlert, nudgeAlert, messageAlert, reactionAlert } from "@/lib/sounds";
-import { isNative, nInvoke, nListen, nEmit, setOnTop, flashWindow, openMonitor, closeMonitor, openCallWindow, closeCallWindow, syncWindowDrawers } from "@/lib/native-sip";
+import { isNative, nInvoke, nListen, nEmit, setOnTop, flashWindow, openMonitor, closeMonitor, openCallWindow, closeCallWindow } from "@/lib/native-sip";
 import { Modal, TitleBar, OpsPanel, ContactModal, MonitorView, presenceCounts, DEFAULT_SEMAFORO, type Contact, type Semaforo, type MonitorState } from "@/components/softphone-ui";
 import { CallWindowView, LastContactStrip, WebFloatingCall, CALL_LABEL, type CallStatus, type CallWindowAction, type CallWindowState, type UiCall } from "@/components/call-window";
 import { CentralPinModal } from "@/components/pin-modal";
 import { OperatorAlertBanner } from "@/components/interaction-ui";
-import { MURAL_DRAWER_WIDTH, MuralDrawerPanel, MuralTab, OperatorPanelModal, RANKING_DRAWER_WIDTH, RankingDrawerPanel, RankingTab } from "@/components/operator-panel";
+import { MuralDrawerPanel, MuralTab, OperatorPanelModal, RankingDrawerPanel, RankingTab } from "@/components/operator-panel";
 import { TransferModal } from "@/components/transfer-popover";
 
-type Search = { view?: "monitor" | "call" };
+type Search = { view?: "monitor" | "call" | "drawer"; owner?: "main" | "call" };
 export const Route = createFileRoute("/")({
-  validateSearch: (s: Record<string, unknown>): Search => (s["view"] === "monitor" ? { view: "monitor" } : s["view"] === "call" ? { view: "call" } : {}),
+  validateSearch: (s: Record<string, unknown>): Search => (s["view"] === "monitor" ? { view: "monitor" } : s["view"] === "call" ? { view: "call" } : s["view"] === "drawer" ? { view: "drawer", owner: s["owner"] === "call" ? "call" : "main" } : {}),
   head: () => ({
     meta: [
       { title: "Softphone SIP — Issabel" },
@@ -33,9 +36,10 @@ export const Route = createFileRoute("/")({
 });
 
 function Page() {
-  const { view } = Route.useSearch();
+  const { view, owner } = Route.useSearch();
   if (view === "monitor") return <MonitorView />;
   if (view === "call") return <CallWindowView />;
+  if (view === "drawer") return <AttachedDrawerView owner={owner || "main"} />;
   return <Softphone />;
 }
 
@@ -113,6 +117,7 @@ function Softphone() {
   const [showTransfer, setShowTransfer] = useState(false);
   const [sosSent, setSosSent] = useState(false);
   const [spyDtmfFlash, setSpyDtmfFlash] = useState(false);
+  const [callResult, setCallResult] = useState<CallResult | null>(null);
   const [callFailure, setCallFailure] = useState<{ peer: string; label: string } | null>(null);
   const [confirmAwayReason, setConfirmAwayReason] = useState<string | null>(null);
   const [dismissedNoticeKey, setDismissedNoticeKey] = useState("");
@@ -199,7 +204,9 @@ function Softphone() {
     const endedAt = Date.now();
     const entry = historyRef.current.find((h) => h.callId === id);
     const fail = rawFail ? formatSipFailure(rawFail.code, rawFail.phrase) : null;
+    if (!callsRef.current.some((c) => c.id === id)) return;
     storeHistory(finishHistory(historyRef.current, id, endedAt, fail));
+    if (entry) setCallResult(makeCallResult(entry.peer, entry.connectedAt !== null, fail?.label));
     if (fail && entry) notifyCallFailure(entry.peer, fail);
     if (entry && ownExtRef.current && !fail) {
       const durSec = entry.connectedAt !== null ? Math.max(0, Math.round((endedAt - entry.connectedAt) / 1000)) : 0;
@@ -467,6 +474,7 @@ function Softphone() {
     .filter((c) => c.ext !== ownExt)
     .map((c) => ({ ext: c.ext, name: c.name }));
   const callWinState: CallWindowState = {
+    result: callResult,
     calls, selectedId, muted, registered: reg === "registered", ownExt, lastContact,
     condoNotice: activeCondoNotice
       ? { id: activeCondoNotice.id, condoId: activeCondoNotice.condoId, message: activeCondoNotice.message, authorName: activeCondoNotice.authorName, createdAt: activeCondoNotice.createdAt }
@@ -488,18 +496,19 @@ function Softphone() {
     else if (a.type === "mute") toggleMute();
     else if (a.type === "dtmf") sendCallDigit(a.digit, a.id);
     else if (a.type === "dial") void call(a.target);
+    else if (a.type === "dismissResult") { setCallResult(null); setCallFailure(null); }
     else if (a.type === "transfer") void transferCall(a.id, a.target, a.replaceId);
     else if (a.type === "sos") void triggerSos(a.peer);
     else if (a.type === "dismissNotice") setDismissedNoticeKey(a.key);
   };
   useEffect(() => {
     if (!native) return;
-    if (!singleCallMode && calls.length > 0) void openCallWindow(true);
+    if (!singleCallMode && (calls.length > 0 || callResult !== null)) void openCallWindow(true);
     else void closeCallWindow();
-  }, [native, singleCallMode, calls.length]);
+  }, [native, singleCallMode, calls.length, callResult]);
   useEffect(() => {
-    if (native && !singleCallMode && calls.length > 0) void nEmit("call-state", callWinRef.current);
-  }, [native, singleCallMode, calls, selectedId, muted, reg, lastContact, activeCondoNotice, dismissedNoticeKey, teamNotices, cloudMonitor.items]);
+    if (native && !singleCallMode && (calls.length > 0 || callResult !== null)) void nEmit("call-state", callWinRef.current);
+  }, [native, singleCallMode, calls, callResult, selectedId, muted, reg, lastContact, activeCondoNotice, dismissedNoticeKey, teamNotices, cloudMonitor.items]);
   useEffect(() => {
     if (!isNative()) return;
     const offs = [
@@ -593,9 +602,10 @@ function Softphone() {
     target = target.trim();
     if (!target || target.length > 32 || callsRef.current.length >= 4 || reg !== "registered") return;
     setCallFailure(null);
+    setCallResult(null);
     if (native) {
       try { const id = await nInvoke<string>("sip_call", { target }); setSelectedId(id); setNumber(""); setDialing(false); }
-      catch (e) { setLog(String(e)); }
+      catch (e) { setLog(String(e)); setCallResult(makeCallResult(target, false, "Não foi possível iniciar a chamada")); }
       return;
     }
     if (!uaRef.current) return;
@@ -604,8 +614,13 @@ function Softphone() {
     if (active) sessionsRef.current[active.id]?.hold();
     upsertCall(id, target, "calling"); setSelectedId(id);
     const ms = await micStream().catch(() => undefined);
-    const s = uaRef.current.call(`sip:${target}@${cfg.domain}`, ms ? { mediaStream: ms } : { mediaConstraints: { audio: true, video: false } });
-    bind(s, id); setNumber(""); setDialing(false);
+    try {
+      const s = uaRef.current.call(`sip:${target}@${cfg.domain}`, ms ? { mediaStream: ms } : { mediaConstraints: { audio: true, video: false } });
+      bind(s, id); setNumber(""); setDialing(false);
+    } catch (error) {
+      setLog(String(error));
+      removeCall(id, { phrase: "Não foi possível iniciar a chamada" });
+    }
   }
   function holdCall(id = selectedId) {
     if (!id) return;
@@ -683,7 +698,7 @@ function Softphone() {
   sendDigitRef.current = sendCallDigit;
   function press(k: string) {
     keyTone(k, volume);
-    if (!sendCallDigit(k)) setNumber((n) => (n + k).slice(0, 32));
+    if (!shouldSendDialerDtmf(singleCallMode, dialing, spyActive, k) || !sendCallDigit(k)) setNumber((n) => (n + k).slice(0, 32));
   }
 
   const modalOpen = showCfg || showHistory || showCentralPin || showOpPanel || showTransfer || newC || pinFor !== null || askReason || emergency;
@@ -712,7 +727,7 @@ function Softphone() {
         e.preventDefault();
         if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur();
         keyTone(cmd.value, volumeRef.current);
-        if (!sendDigitRef.current(cmd.value)) setNumber((n) => (n + cmd.value).slice(0, 32));
+        if (!shouldSendDialerDtmf(singleCallMode, dialing, spyActive, cmd.value) || !sendDigitRef.current(cmd.value)) setNumber((n) => (n + cmd.value).slice(0, 32));
       } else if (cmd.action === "backspace") {
         if (!numberRef.current) return;
         e.preventDefault();
@@ -742,7 +757,7 @@ function Softphone() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("paste", onPaste);
     };
-  }, [modalOpen, offDuty]);
+  }, [modalOpen, offDuty, singleCallMode, dialing, spyActive]);
   function applyDnd(next: boolean, reason = "") {
     setDnd(next); localStorage.setItem("dnd", next ? "1" : "0");
     setDndReason(reason); if (reason) localStorage.setItem("dndReason", reason); else localStorage.removeItem("dndReason");
@@ -890,7 +905,7 @@ function Softphone() {
   const isSelectedSpy = !!selected && historyNumber(selected.peer) === SPY_LISTEN_CODE;
   const hasCondoAlert = !!activeCondoNotice && dismissedNoticeKey !== condoNoticeKey;
   const muralAutoOpen = hasCondoAlert && singleCallMode;
-  const rankingOpen = !offDuty && (rankHover || rankPin);
+  const rankingOpen = !offDuty && !muralAutoOpen && (rankHover || rankPin);
   const muralOpen = !offDuty && (muralAutoOpen || muralHover || muralPin);
 
   useEffect(() => {
@@ -903,26 +918,23 @@ function Softphone() {
   useEffect(() => () => {
     if (rankLeaveRef.current) clearTimeout(rankLeaveRef.current);
     if (muralLeaveRef.current) clearTimeout(muralLeaveRef.current);
-    if (native) void syncWindowDrawers(0, 0);
-  }, [native]);
-  useEffect(() => {
-    if (!native) return;
-    void syncWindowDrawers(rankingOpen ? RANKING_DRAWER_WIDTH : 0, muralOpen ? MURAL_DRAWER_WIDTH : 0);
-  }, [native, rankingOpen, muralOpen]);
 
-  const enterRank = () => { if (rankLeaveRef.current) clearTimeout(rankLeaveRef.current); setRankHover(true); };
-  const leaveRank = () => { if (rankLeaveRef.current) clearTimeout(rankLeaveRef.current); rankLeaveRef.current = setTimeout(() => setRankHover(false), 160); };
-  const toggleRank = () => { if (rankPin) { setRankPin(false); setRankHover(false); } else setRankPin(true); };
+  }, [native]);
+
+
+  const enterRank = () => { setMuralHover(false); setMuralPin(false); if (rankLeaveRef.current) clearTimeout(rankLeaveRef.current); setRankHover(true); };
+  const leaveRank = () => { if (rankLeaveRef.current) clearTimeout(rankLeaveRef.current); rankLeaveRef.current = setTimeout(() => setRankHover(false), native ? 650 : 160); };
+  const toggleRank = () => { setMuralHover(false); setMuralPin(false); if (rankPin) { setRankPin(false); setRankHover(false); } else setRankPin(true); };
   const closeRank = () => { setRankPin(false); setRankHover(false); };
 
-  const enterMural = () => { if (muralLeaveRef.current) clearTimeout(muralLeaveRef.current); setMuralHover(true); };
-  const leaveMural = () => { if (muralLeaveRef.current) clearTimeout(muralLeaveRef.current); muralLeaveRef.current = setTimeout(() => setMuralHover(false), 160); };
+  const enterMural = () => { setRankHover(false); setRankPin(false); if (muralLeaveRef.current) clearTimeout(muralLeaveRef.current); setMuralHover(true); };
+  const leaveMural = () => { if (muralLeaveRef.current) clearTimeout(muralLeaveRef.current); muralLeaveRef.current = setTimeout(() => setMuralHover(false), native ? 650 : 160); };
   const dismissCondoNotice = () => {
     if (condoNoticeKey) setDismissedNoticeKey(condoNoticeKey);
     setMuralPin(false);
     setMuralHover(false);
   };
-  const toggleMural = () => {
+  const toggleMural = () => { setRankHover(false); setRankPin(false);
     if (muralOpen && muralAutoOpen) dismissCondoNotice();
     else if (muralPin) { setMuralPin(false); setMuralHover(false); }
     else setMuralPin(true);
@@ -939,17 +951,7 @@ function Softphone() {
       <main className={`flex min-h-0 flex-1 justify-center ${native ? "overflow-hidden" : "items-center p-4"}`}>
         <audio ref={audioRef} autoPlay />
         <div className={`flex w-full ${native ? "h-full" : `gap-3 ${showPanel ? "max-w-[760px]" : "max-w-[290px]"}`}`}>
-          {native && rankingOpen && (
-            <aside
-              onMouseEnter={enterRank}
-              onMouseLeave={leaveRank}
-              aria-label="Gaveta do ranking do plantão"
-              className="flex w-[216px] shrink-0 flex-col border-r border-warning/40 bg-card/95 p-2.5"
-            >
-              <RankingDrawerPanel cloudItems={cloudMonitor.items} aliases={stationAliases} ownExt={ownExt} ownCount={callsAnswered} now={now} onClose={closeRank} />
-            </aside>
-          )}
-          <div className={`relative flex min-h-0 ${native ? "h-full min-w-0 flex-1" : "w-full max-w-[290px] shrink-0"}`}>
+          <div className={`relative flex min-h-0 ${native ? "ml-auto h-full w-full min-w-0 max-w-[300px]" : "w-full max-w-[290px] shrink-0"}`}>
             <div className={`phone-shell relative flex min-h-0 w-full flex-col overflow-hidden bg-card bg-[radial-gradient(120%_50%_at_50%_0%,color-mix(in_oklch,var(--primary)_10%,transparent),transparent)] p-2.5 ${native ? "h-full" : "h-[min(600px,calc(100dvh-2rem))] rounded-3xl border border-border/50 shadow-[var(--shadow-phone)]"}`}>
             <header className="flex shrink-0 items-center gap-0.5">
               <div className="min-w-0 flex-1">
@@ -1096,6 +1098,13 @@ function Softphone() {
               <input ref={dialInputRef} value={number} maxLength={32} onChange={(e) => setNumber(e.target.value.replace(/[^0-9*#+]/g, ""))} onPaste={(e) => { const raw = e.clipboardData.getData("text/plain") || e.clipboardData.getData("text"); const clean = sanitizeDialPaste(raw); if (clean) { e.preventDefault(); lastPasteAtRef.current = Date.now(); setNumber(clean); } }} onKeyDown={(e) => { if (e.key === "*" && spyActive) { e.preventDefault(); keyTone("*", volume); sendCallDigit("*"); return; } if (e.key === "Enter" && number.trim()) { e.preventDefault(); void call(); } }}
                 placeholder={selected || dialing ? "Discar apto / ramal · Enter liga" : "Digite o número"} aria-label={selected || dialing ? "Número da nova linha" : "Número"}
                 className="h-7 w-full bg-transparent text-center font-display text-base tracking-wider text-foreground outline-none placeholder:text-[11px] placeholder:text-muted-foreground" />
+              {callResult && singleCallMode && !busyCall && (
+                <div role="status" className="flex flex-wrap items-center justify-between gap-1 rounded-lg border border-border bg-secondary p-1.5 text-[10px]">
+                  <span className="min-w-0 flex-1 break-words">{callResult.peer}: {callResult.label}</span>
+                  <Button size="sm" variant="outline" disabled={reg !== "registered"} onClick={() => void call(callResult.peer)} aria-label="Tentar novamente"><Phone size={12} /></Button>
+                  <Button size="icon" variant="ghost" onClick={() => setCallResult(null)} aria-label="Fechar resultado da chamada"><X size={12} /></Button>
+                </div>
+              )}
               {callFailure && (
                 <div role="alert" className="phone-fail-bar mt-0.5 flex w-full shrink-0 items-center justify-between gap-1.5 rounded-lg border border-destructive/60 bg-destructive/15 px-2 py-0.5 text-[10px] text-destructive">
                   <span className="min-w-0 truncate font-medium" title={`${callFailure.peer}: ${callFailure.label}`}>
@@ -1178,7 +1187,7 @@ function Softphone() {
                 onMouseEnter={enterRank}
                 onMouseLeave={leaveRank}
                 aria-label="Gaveta do ranking do plantão"
-                className="absolute left-7 top-1/2 z-30 flex max-h-[82%] w-[216px] max-w-[calc(100%-2.25rem)] -translate-y-1/2 flex-col sm:left-auto sm:right-full sm:max-w-none sm:pr-1.5"
+                className="absolute right-full top-1/2 z-30 flex max-h-[82%] w-[216px] -translate-y-1/2 flex-col pr-1.5"
               >
                 <div className="flex min-h-0 flex-1 flex-col rounded-2xl border border-warning/50 bg-card/95 p-2.5 shadow-xl backdrop-blur">
                   <RankingDrawerPanel cloudItems={cloudMonitor.items} aliases={stationAliases} ownExt={ownExt} ownCount={callsAnswered} now={now} onClose={closeRank} />
@@ -1190,7 +1199,7 @@ function Softphone() {
                 onMouseEnter={enterMural}
                 onMouseLeave={leaveMural}
                 aria-label="Gaveta do mural de avisos"
-                className="absolute right-7 top-1/2 z-30 flex max-h-[82%] w-[228px] max-w-[calc(100%-2.25rem)] -translate-y-1/2 flex-col sm:left-full sm:right-auto sm:max-w-none sm:pl-1.5"
+                className="absolute right-full top-1/2 z-30 flex max-h-[82%] w-[228px] -translate-y-1/2 flex-col pr-1.5"
               >
                 <div className="flex min-h-0 flex-1 flex-col rounded-2xl border border-warning/50 bg-card/95 p-2.5 shadow-xl backdrop-blur">
                   <MuralDrawerPanel activeCondoNotice={activeCondoNotice} condoDismissed={!hasCondoAlert} notices={teamNotices} now={now} onDismissCondo={dismissCondoNotice} onClose={closeMural} />
@@ -1198,22 +1207,19 @@ function Softphone() {
               </aside>
             )}
           </div>
-          {native && muralOpen && (
-            <aside
-              onMouseEnter={enterMural}
-              onMouseLeave={leaveMural}
-              aria-label="Gaveta do mural de avisos"
-              className="flex w-[228px] shrink-0 flex-col border-l border-warning/40 bg-card/95 p-2.5"
-            >
-              <MuralDrawerPanel activeCondoNotice={activeCondoNotice} condoDismissed={!hasCondoAlert} notices={teamNotices} now={now} onDismissCondo={dismissCondoNotice} onClose={closeMural} />
-            </aside>
+          {native && (muralOpen || rankingOpen) && (
+            <AttachedDrawer
+              data={muralOpen ? { kind: "mural", activeCondoNotice, condoDismissed: !hasCondoAlert, notices: teamNotices, now } : { kind: "ranking", cloudItems: cloudMonitor.items, aliases: stationAliases, ownExt, ownCount: callsAnswered, now }}
+              onEnter={muralOpen ? enterMural : enterRank} onLeave={muralOpen ? leaveMural : leaveRank}
+              onClose={muralOpen ? closeMural : closeRank} onDismiss={dismissCondoNotice}
+            />
           )}
           {showPanel && (
             <OpsPanel contacts={mergedContacts} pres={mergedPres} presSince={mergedSince} dndReasons={mergedReasons} aa={mergedAa} activeCalls={mergedActiveCalls} callsAnswered={mergedCallsAnswered} stationOrder={stationOrder} stationAliases={stationAliases} cloudLive={cloudMonitor.live} senderExt={ownExt} senderName={senderName} now={now} semaforo={semaforo} registered={reg === "registered"} spyActive={spyActive}
               onCall={(ext) => dialRef.current(ext)} onSpyNext={() => { keyTone("*", volume); sendCallDigit("*"); }} onAdd={() => setNewC(true)} onRemove={(id) => saveContacts(contacts.filter((c) => c.id !== id))} onOrderChange={saveStationOrder} onRename={saveStationAlias} />
           )}
         </div>
-        {!native && !singleCallMode && busyCall && (
+        {!native && !singleCallMode && (busyCall || callResult !== null) && (
           <WebFloatingCall state={callWinState} now={now} onAction={(a) => callActionRef.current(a)} onDock={() => changeSingleCallMode(true)} />
         )}
 

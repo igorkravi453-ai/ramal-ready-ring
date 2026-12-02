@@ -195,8 +195,6 @@ export function OperatorPanelModal({
   );
 }
 
-export const RANKING_DRAWER_WIDTH = 216;
-export const MURAL_DRAWER_WIDTH = 228;
 
 /** Aba lateral esquerda estilo post-it para abrir o ranking para fora do telefone. */
 export function RankingTab({
@@ -283,7 +281,7 @@ export function RankingDrawerPanel({
   );
 }
 
-/** Aba lateral direita estilo post-it para o mural de avisos (pulsa quando há alerta do condomínio em chamada). */
+/** Aba lateral esquerda estilo post-it para o mural de avisos (pulsa quando há alerta do condomínio em chamada). */
 export function MuralTab({
   count,
   hasCondoAlert,
@@ -313,7 +311,7 @@ export function MuralTab({
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
       title={hasCondoAlert ? "Alerta do condomínio em atendimento! Clique para ver" : "Passe o mouse ou clique para ver os avisos do mural"}
-      className={`absolute right-0 top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-0.5 rounded-l-lg border border-r-0 px-1 py-1.5 text-[9px] font-bold shadow transition ${tone}`}
+      className={`absolute left-0 top-[calc(50%+52px)] z-30 flex -translate-y-1/2 flex-col items-center gap-0.5 rounded-r-lg border border-l-0 px-1 py-1.5 text-[9px] font-bold shadow transition ${tone}`}
     >
       {hasCondoAlert ? <BellRing size={11} className="animate-bounce" /> : <Megaphone size={11} />}
       <span className="font-display tabular-nums leading-none">{hasCondoAlert ? "!" : count}</span>

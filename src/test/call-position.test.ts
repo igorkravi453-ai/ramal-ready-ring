@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampCallPosition, computeDrawerWindowRect, parseCallPosition, readCallPosition, saveCallPosition, WEB_CALL_POSITION_KEY } from "@/lib/call-position";
+import { clampCallPosition, computeAttachedPanelRect, parseCallPosition, readCallPosition, saveCallPosition, WEB_CALL_POSITION_KEY } from "@/lib/call-position";
 
 describe("posição da janela de chamadas", () => {
   it("reabre na última posição salva", () => {
@@ -18,26 +18,27 @@ describe("posição da janela de chamadas", () => {
   });
 });
 
-describe("expansão lateral de gavetas na janela nativa", () => {
+describe("painel fixo à esquerda sem alterar o telefone", () => {
   const monitor = { x: 0, y: 0, width: 1920, height: 1080 };
 
-  it("expande o ranking para a esquerda mantendo o telefone fixo no mesmo lugar", () => {
-    expect(computeDrawerWindowRect({ x: 800, y: 200, width: 300, height: 600 }, 216, 0, monitor))
-      .toEqual({ x: 584, y: 200, width: 516, height: 600 });
+  it("mantém o telefone de 300px no canto direito e abre somente à esquerda", () => {
+    const owner = { x: 1620, y: 200, width: 300, height: 600 };
+    expect(computeAttachedPanelRect(owner, 1, monitor))
+      .toEqual({ x: 1392, y: 200, width: 228, height: 400 });
+    expect(owner).toEqual({ x: 1620, y: 200, width: 300, height: 600 });
   });
 
-  it("impede o ranking de sair para fora da borda esquerda do monitor", () => {
-    expect(computeDrawerWindowRect({ x: 50, y: 200, width: 300, height: 600 }, 216, 0, monitor))
-      .toEqual({ x: 0, y: 200, width: 516, height: 600 });
+  it("não sobrepõe o telefone nem troca de lado quando falta espaço à esquerda", () => {
+    expect(computeAttachedPanelRect({ x: 50, y: 200, width: 300, height: 600 }, 1, monitor)).toBeNull();
   });
 
-  it("expande o mural para a direita e recua se encostar na borda direita do monitor", () => {
-    expect(computeDrawerWindowRect({ x: 1620, y: 200, width: 300, height: 600 }, 0, 228, monitor))
-      .toEqual({ x: 1392, y: 200, width: 528, height: 600 });
+  it("respeita a escala 150% e a altura compacta da janela flutuante", () => {
+    expect(computeAttachedPanelRect({ x: 1410, y: 650, width: 510, height: 353 }, 1.5, monitor))
+      .toEqual({ x: 1068, y: 650, width: 342, height: 353 });
   });
 
-  it("restaura exatamente a posição e largura originais ao recolher", () => {
-    expect(computeDrawerWindowRect({ x: 800, y: 200, width: 300, height: 600 }, 0, 0, monitor))
-      .toEqual({ x: 800, y: 200, width: 300, height: 600 });
+  it("respeita a área útil do monitor à esquerda e a barra de tarefas", () => {
+    expect(computeAttachedPanelRect({ x: -300, y: 900, width: 300, height: 235 }, 1, { x: -1920, y: 0, width: 1920, height: 1040 }))
+      .toEqual({ x: -528, y: 805, width: 228, height: 235 });
   });
 });

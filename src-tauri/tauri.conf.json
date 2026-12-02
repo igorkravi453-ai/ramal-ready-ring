@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Softphone",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "identifier": "com.empresa.softphone",
   "build": {
     "frontendDist": "../.output/public",
@@ -17,6 +17,7 @@
         "width": 300,
         "height": 600,
         "minWidth": 260,
+        "maxWidth": 300,
         "minHeight": 440,
         "resizable": true,
         "decorations": false,
