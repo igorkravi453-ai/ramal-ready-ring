@@ -21,21 +21,20 @@ export function clampCallPosition(position: CallPosition, bounds: ScreenBounds, 
   };
 }
 
-/** Positions only the attached panel; returns null when there is no room on the left. */
+/** Positions only the attached panel on the left side, clamped to screen bounds without ever hiding or moving to the right. */
 export function computeAttachedPanelRect(
   owner: WindowRect,
   scale: number,
   bounds: ScreenBounds | null,
   desiredHeight = 200,
-): WindowRect | null {
+): WindowRect {
   const width = Math.round(224 * scale);
-  const clampedLogical = Math.max(96, Math.min(360, Math.round(desiredHeight)));
+  const clampedLogical = Math.max(116, Math.min(340, Math.round(desiredHeight)));
   const height = Math.min(owner.height, Math.round(clampedLogical * scale), bounds?.height ?? Infinity);
   const centeredY = owner.y + Math.round((owner.height - height) / 2);
   const target = bounds
     ? clampCallPosition({ x: owner.x - width, y: centeredY }, bounds, { width, height })
     : { x: owner.x - width, y: centeredY };
-  if (target.x + width > owner.x) return null;
   return { ...target, width, height };
 }
 

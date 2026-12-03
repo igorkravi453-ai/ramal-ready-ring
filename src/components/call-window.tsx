@@ -257,6 +257,29 @@ function FloatingCallBody({
         <p className="py-4 text-center text-xs text-muted-foreground">Nenhuma chamada ativa.</p>
       )}
 
+      {selected && state.result && !newDial && (
+        <div role="status" className="flex items-center justify-between gap-2 rounded-xl border border-warning/45 bg-secondary/70 px-2.5 py-1.5">
+          <div className="min-w-0 flex-1">
+            <p className="truncate font-display text-xs font-semibold text-foreground">{state.result.peer}</p>
+            <p className={`truncate text-[10px] ${state.result.failed ? "text-destructive" : "text-muted-foreground"}`} title={state.result.label}>{state.result.label}</p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              size="sm"
+              disabled={!state.registered || state.calls.length >= 4}
+              aria-label="Tentar novamente"
+              onClick={() => { if (state.result) onAction({ type: "dial", target: state.result.peer }); }}
+              className="h-7 bg-success px-2 text-[11px] text-success-foreground hover:bg-success/90"
+            >
+              <Phone size={12} /> Ligar de novo
+            </Button>
+            <Button size="icon" variant="ghost" className="h-7 w-7" aria-label="Fechar resultado da chamada" onClick={() => onAction({ type: "dismissResult" })}>
+              <X size={13} />
+            </Button>
+          </div>
+        </div>
+      )}
+
       {sosSent && (
         <p role="status" className="rounded-lg border border-destructive/50 bg-destructive/15 px-2.5 py-1 text-center text-[10px] font-semibold text-destructive">
           Pedido de apoio enviado à supervisão

@@ -28,8 +28,9 @@ describe("painel fixo à esquerda sem alterar o telefone", () => {
     expect(owner).toEqual({ x: 1620, y: 200, width: 300, height: 600 });
   });
 
-  it("não sobrepõe o telefone nem troca de lado quando falta espaço à esquerda", () => {
-    expect(computeAttachedPanelRect({ x: 50, y: 200, width: 300, height: 600 }, 1, monitor)).toBeNull();
+  it("mantém o painel visível encostado na borda esquerda em vez de sumir quando falta espaço", () => {
+    expect(computeAttachedPanelRect({ x: 50, y: 200, width: 300, height: 600 }, 1, monitor, 200))
+      .toEqual({ x: 0, y: 400, width: 224, height: 200 });
   });
 
   it("respeita a escala 150% e limita a altura ao tamanho do dono", () => {

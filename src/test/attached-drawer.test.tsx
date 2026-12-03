@@ -50,9 +50,11 @@ describe("painel lateral nativo", () => {
     expect(native.owner.setSize).not.toHaveBeenCalled();
     expect(native.owner.setPosition).not.toHaveBeenCalled();
     expect(native.options).toHaveBeenCalledWith(expect.stringMatching(/^drawer-main-/), expect.objectContaining({ parent: "main", resizable: false, skipTaskbar: true, decorations: false, transparent: true, shadow: false, focus: false }));
-    act(() => native.handlers.get("drawer-size-main")?.({ payload: { height: 180 } }));
-    await waitFor(() => expect(native.panel.setSize).toHaveBeenLastCalledWith({ width: 224, height: 180 }));
-    expect(native.panel.setPosition).toHaveBeenLastCalledWith({ x: 1396, y: 410 });
+    const callsBeforeTick = native.panel.setSize.mock.calls.length;
+    view.rerender(<AttachedDrawer data={{ ...data, now: 2000 }} onEnter={() => {}} onLeave={() => {}} onClose={onClose} onDismiss={() => {}} />);
+    expect(native.panel.setSize).toHaveBeenCalledTimes(callsBeforeTick);
+    act(() => native.handlers.get("drawer-ready-main")?.({ payload: null }));
+    await waitFor(() => expect(native.panel.show).toHaveBeenCalledTimes(2));
     act(() => native.handlers.get("drawer-action-main")?.({ payload: "close" }));
     expect(onClose).toHaveBeenCalledTimes(1);
     view.unmount();

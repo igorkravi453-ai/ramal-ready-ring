@@ -203,11 +203,14 @@ function Softphone() {
   function removeCall(id: string, rawFail?: { code?: number | string | null; phrase?: string | null }) {
     const endedAt = Date.now();
     const entry = historyRef.current.find((h) => h.callId === id);
+    const existing = callsRef.current.find((c) => c.id === id);
     const fail = rawFail ? formatSipFailure(rawFail.code, rawFail.phrase) : null;
-    if (!callsRef.current.some((c) => c.id === id)) return;
+    if (!existing) return;
     storeHistory(finishHistory(historyRef.current, id, endedAt, fail));
-    if (entry) setCallResult(makeCallResult(entry.peer, entry.connectedAt !== null, fail?.label));
-    if (fail && entry) notifyCallFailure(entry.peer, fail);
+    const peerForResult = entry?.peer || existing.peer;
+    const connectedForResult = entry ? entry.connectedAt !== null : existing.state === "active" || existing.state === "held";
+    setCallResult(makeCallResult(peerForResult, connectedForResult, fail?.label));
+    if (fail && peerForResult) notifyCallFailure(peerForResult, fail);
     if (entry && ownExtRef.current && !fail) {
       const durSec = entry.connectedAt !== null ? Math.max(0, Math.round((endedAt - entry.connectedAt) / 1000)) : 0;
       void recordLastContact({
@@ -261,7 +264,14 @@ function Softphone() {
         else if (p.state === "active") upsertCall(id, p.peer, "active");
         else if (p.state === "held") upsertCall(id, p.peer, "held");
         else if (p.state === "ended") {
-          removeCall(id, p.reason !== undefined || p.reasonPhrase !== undefined ? { code: p.reason ?? null, phrase: p.reasonPhrase ?? null } : undefined);
+          const rawFail = p.reason !== undefined || p.reasonPhrase !== undefined ? { code: p.reason ?? null, phrase: p.reasonPhrase ?? null } : undefined;
+          if (!callsRef.current.some((c) => c.id === id) && p.peer) {
+            const fail = rawFail ? formatSipFailure(rawFail.code, rawFail.phrase) : null;
+            setCallResult(makeCallResult(p.peer, false, fail?.label));
+            if (fail) notifyCallFailure(p.peer, fail);
+          } else {
+            removeCall(id, rawFail);
+          }
         }
       }),
       nListen<{ ok: boolean; reason?: string }>("sip-transfer", (p) => {
@@ -1098,11 +1108,11 @@ function Softphone() {
               <input ref={dialInputRef} value={number} maxLength={32} onChange={(e) => setNumber(e.target.value.replace(/[^0-9*#+]/g, ""))} onPaste={(e) => { const raw = e.clipboardData.getData("text/plain") || e.clipboardData.getData("text"); const clean = sanitizeDialPaste(raw); if (clean) { e.preventDefault(); lastPasteAtRef.current = Date.now(); setNumber(clean); } }} onKeyDown={(e) => { if (e.key === "*" && spyActive) { e.preventDefault(); keyTone("*", volume); sendCallDigit("*"); return; } if (e.key === "Enter" && number.trim()) { e.preventDefault(); void call(); } }}
                 placeholder={selected || dialing ? "Discar apto / ramal · Enter liga" : "Digite o número"} aria-label={selected || dialing ? "Número da nova linha" : "Número"}
                 className="h-7 w-full bg-transparent text-center font-display text-base tracking-wider text-foreground outline-none placeholder:text-[11px] placeholder:text-muted-foreground" />
-              {callResult && singleCallMode && !busyCall && (
-                <div role="status" className="flex flex-wrap items-center justify-between gap-1 rounded-lg border border-border bg-secondary p-1.5 text-[10px]">
-                  <span className="min-w-0 flex-1 break-words">{callResult.peer}: {callResult.label}</span>
-                  <Button size="sm" variant="outline" disabled={reg !== "registered"} onClick={() => void call(callResult.peer)} aria-label="Tentar novamente"><Phone size={12} /></Button>
-                  <Button size="icon" variant="ghost" onClick={() => setCallResult(null)} aria-label="Fechar resultado da chamada"><X size={12} /></Button>
+              {callResult && singleCallMode && (
+                <div role="status" className="mt-0.5 flex w-full items-center justify-between gap-1 rounded-lg border border-warning/45 bg-secondary p-1.5 text-[10px]">
+                  <span className="min-w-0 flex-1 truncate" title={`${callResult.peer}: ${callResult.label}`}><b>{callResult.peer}</b> · {callResult.label}</span>
+                  <Button size="sm" disabled={reg !== "registered" || calls.length >= 4} onClick={() => void call(callResult.peer)} aria-label="Tentar novamente" className="h-6 bg-success px-2 text-[10px] text-success-foreground hover:bg-success/90"><Phone size={11} /> Ligar</Button>
+                  <Button size="icon" variant="ghost" className="h-6 w-6" onClick={() => setCallResult(null)} aria-label="Fechar resultado da chamada"><X size={12} /></Button>
                 </div>
               )}
               {callFailure && (

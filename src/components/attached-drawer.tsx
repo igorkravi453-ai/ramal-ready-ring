@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { MuralDrawerPanel, RankingDrawerPanel } from "@/components/operator-panel";
-import type { CloudPresence } from "@/lib/softphone";
+import { buildShiftRanking, type CloudPresence } from "@/lib/softphone";
 import type { TeamNotice } from "@/lib/team-board";
 import { computeAttachedPanelRect } from "@/lib/call-position";
 import { isNative } from "@/lib/native-sip";
@@ -14,14 +14,14 @@ type DrawerAction = "enter" | "leave" | "close" | "dismiss";
 /** Estima altura lógica compacta inicial para evitar qualquer quadro grande vazio ao abrir. */
 export function estimateDrawerHeight(data: DrawerData): number {
   if (data.kind === "ranking") {
-    const count = Object.keys(data.cloudItems).length;
+    const count = buildShiftRanking(data.cloudItems, data.now, data.aliases).length;
     if (count === 0) return 126;
-    return Math.min(350, 96 + count * 32);
+    return Math.min(340, Math.max(146, 102 + count * 34));
   }
   const hasCondo = !!data.activeCondoNotice;
   const otherCount = data.notices.length - (hasCondo ? 1 : 0);
-  if (!hasCondo && otherCount <= 0) return 112;
-  return Math.min(350, 74 + (hasCondo ? 110 : 0) + Math.max(0, otherCount) * 72);
+  if (!hasCondo && otherCount <= 0) return 118;
+  return Math.min(340, Math.max(146, 84 + (hasCondo ? 116 : 0) + Math.max(0, otherCount) * 76));
 }
 
 /** An owned, undecorated surface: never changes the owner's position or size. */
@@ -34,9 +34,11 @@ export function AttachedDrawer({ data, onEnter, onLeave, onClose, onDismiss }: {
   const publishRef = useRef<(() => Promise<void>) | null>(null);
   const positionRef = useRef<(() => Promise<void>) | null>(null);
   useEffect(() => {
-    desiredHeightRef.current = estimateDrawerHeight(data);
+    const nextHeight = estimateDrawerHeight(data);
+    const heightChanged = nextHeight !== desiredHeightRef.current;
+    desiredHeightRef.current = nextHeight;
     void publishRef.current?.();
-    void positionRef.current?.();
+    if (heightChanged) void positionRef.current?.();
   }, [data]);
   useEffect(() => {
     if (!isNative()) return;
@@ -58,7 +60,6 @@ export function AttachedDrawer({ data, onEnter, onLeave, onClose, onDismiss }: {
         const [pos, size, scale, monitor] = await Promise.all([owner.outerPosition(), owner.outerSize(), owner.scaleFactor(), currentMonitor()]);
         const bounds = monitor ? { ...monitor.workArea.position, ...monitor.workArea.size } : null;
         const target = computeAttachedPanelRect({ ...pos, ...size }, scale, bounds, desiredHeightRef.current);
-        if (!target) { await panel.hide(); return; }
         await panel.setSize(new PhysicalSize(target.width, target.height));
         await panel.setPosition(new PhysicalPosition(target.x, target.y));
         if (!disposed) await panel.show();
@@ -72,15 +73,7 @@ export function AttachedDrawer({ data, onEnter, onLeave, onClose, onDismiss }: {
         else if (payload === "dismiss") current.onDismiss();
         else if (payload === "close") current.onClose();
       }));
-      offs.push(await listen<{ height: number }>(`drawer-size-${owner.label}`, ({ payload }) => {
-        if (disposed || typeof payload?.height !== "number" || !Number.isFinite(payload.height)) return;
-        const next = Math.max(96, Math.min(360, Math.ceil(payload.height)));
-        if (Math.abs(next - desiredHeightRef.current) > 2) {
-          desiredHeightRef.current = next;
-          void position();
-        }
-      }));
-      offs.push(await listen(`drawer-ready-${owner.label}`, () => { void publish(); }));
+      offs.push(await listen(`drawer-ready-${owner.label}`, () => { void position(); void publish(); }));
       panel = new WebviewWindow(label, {
         url: `/?view=drawer&owner=${owner.label}`, title: "Painel lateral", parent: owner.label,
         width: 224, height: desiredHeightRef.current, resizable: false, decorations: false,
@@ -102,7 +95,6 @@ export function AttachedDrawer({ data, onEnter, onLeave, onClose, onDismiss }: {
 
 export function AttachedDrawerView({ owner }: { owner: "main" | "call" }) {
   const [data, setData] = useState<DrawerData | null>(null);
-  const cardRef = useRef<HTMLElement>(null);
   useEffect(() => {
     const htmlBg = document.documentElement.style.background;
     const bodyBg = document.body.style.background;
@@ -125,19 +117,6 @@ export function AttachedDrawerView({ owner }: { owner: "main" | "call" }) {
     });
     return () => { disposed = true; off?.(); };
   }, [owner]);
-  useEffect(() => {
-    if (!isNative() || !cardRef.current) return;
-    const el = cardRef.current;
-    const report = () => {
-      const height = Math.ceil(el.scrollHeight + 12);
-      void import("@tauri-apps/api/event").then(({ emitTo }) => emitTo(owner, `drawer-size-${owner}`, { height }));
-    };
-    report();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(report);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [owner, data]);
   const action = (value: DrawerAction) => { void import("@tauri-apps/api/event").then(({ emitTo }) => emitTo(owner, `drawer-action-${owner}`, value)); };
   return (
     <div
@@ -146,7 +125,6 @@ export function AttachedDrawerView({ owner }: { owner: "main" | "call" }) {
       className="flex h-screen w-full items-center justify-end bg-transparent p-1.5 pr-1.5"
     >
       <aside
-        ref={cardRef}
         aria-label="Painel lateral"
         className="flex max-h-full w-full flex-col overflow-hidden rounded-2xl border border-warning/45 bg-card p-2.5 shadow-lg"
       >
