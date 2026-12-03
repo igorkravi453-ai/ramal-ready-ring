@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { clampCallPosition, computeAttachedPanelRect, parseCallPosition, readCallPosition, saveCallPosition, WEB_CALL_POSITION_KEY } from "@/lib/call-position";
+import {
+  clampCallPosition,
+  clampCallSize,
+  computeAttachedPanelRect,
+  estimateCallWindowHeight,
+  NATIVE_CALL_SIZE_KEY,
+  parseCallPosition,
+  parseCallSize,
+  readCallPosition,
+  readCallSize,
+  saveCallPosition,
+  saveCallSize,
+  WEB_CALL_POSITION_KEY,
+} from "@/lib/call-position";
 
 describe("posição da janela de chamadas", () => {
   it("reabre na última posição salva", () => {
@@ -15,6 +28,19 @@ describe("posição da janela de chamadas", () => {
   it("ignora coordenadas corrompidas", () => {
     expect(parseCallPosition('{"x":"abc","y":20}')).toBeNull();
     expect(parseCallPosition("invalid")).toBeNull();
+  });
+  it("salva e restaura o tamanho personalizado da janela flutuante", () => {
+    saveCallSize(NATIVE_CALL_SIZE_KEY, { width: 420, height: 310 });
+    expect(readCallSize(NATIVE_CALL_SIZE_KEY)).toEqual({ width: 420, height: 310 });
+    expect(parseCallSize('{"width":100,"height":100}')).toBeNull();
+    expect(clampCallSize({ width: 900, height: 900 }, { width: 600, height: 500 })).toEqual({ width: 600, height: 500 });
+  });
+  it("calcula altura automática maior quando aparecem Ligar de novo, mural ou último contato", () => {
+    const base = estimateCallWindowHeight({ hasCalls: true, hasResult: false, hasCondoNotice: false, hasLastContact: false, isSpyActive: false });
+    const withResult = estimateCallWindowHeight({ hasCalls: true, hasResult: true, hasCondoNotice: false, hasLastContact: false, isSpyActive: false });
+    const withNotice = estimateCallWindowHeight({ hasCalls: true, hasResult: false, hasCondoNotice: true, condoNoticeLength: 60, hasLastContact: true, isSpyActive: false });
+    expect(withResult).toBeGreaterThan(base);
+    expect(withNotice).toBeGreaterThan(withResult);
   });
 });
 

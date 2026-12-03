@@ -13,3 +13,14 @@ export function makeCallResult(peer: string, connected: boolean, failureLabel?: 
 export function shouldSendDialerDtmf(singleCallMode: boolean, dialing: boolean, spyActive: boolean, digit: string): boolean {
   return (spyActive && digit === "*") || (singleCallMode && !dialing);
 }
+
+/** Never surface "Ligar de novo" for calls auto-rejected during DND or untracked missed invites. */
+export function shouldRecordEndedCallResult(opts: {
+  wasTracked: boolean;
+  dndRejected: boolean;
+  reason?: number | string | null;
+}): boolean {
+  if (opts.dndRejected) return false;
+  if (!opts.wasTracked && opts.reason === "missed") return false;
+  return true;
+}

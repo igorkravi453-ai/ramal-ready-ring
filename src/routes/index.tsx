@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { AttachedDrawer, AttachedDrawerView } from "@/components/attached-drawer";
-import { makeCallResult, shouldSendDialerDtmf, type CallResult } from "@/lib/call-result";
+import { estimateCallWindowHeight } from "@/lib/call-position";
+import { makeCallResult, shouldRecordEndedCallResult, shouldSendDialerDtmf, type CallResult } from "@/lib/call-result";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { Phone, PhoneOff, PhoneForwarded, LifeBuoy, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, ShieldCheck, PanelRightClose, PanelRightOpen, LogOut, Power, Plus, Pause, Play, Siren, Bell, Pin, History as HistoryIcon, ArrowDownLeft, ArrowUpRight, Search, X, KeyRound, ExternalLink, PictureInPicture2, Users, AlertTriangle } from "lucide-react";
@@ -141,6 +142,7 @@ function Softphone() {
   const presSinceRef = useRef<Record<string, number>>({});
   const historyRef = useRef<HistoryEntry[]>([]);
   const dndBusyRef = useRef(false);
+  const dndRejectedIdsRef = useRef<Set<string>>(new Set());
   const audioRef = useRef<HTMLAudioElement>(null);
   const autoRef = useRef(autoAnswer);
   const dndRef = useRef(dnd);
@@ -257,15 +259,22 @@ function Softphone() {
       nListen<{ id: string; state: string; peer?: string; reason?: number | string; reasonPhrase?: string }>("sip-call", (p) => {
         const id = p.id || "native";
         if (p.state === "incoming") {
-          if (dndRef.current) { nInvoke("sip_hangup", { callId: id }); return; }
+          if (dndRef.current) { dndRejectedIdsRef.current.add(id); nInvoke("sip_hangup", { callId: id }); return; }
+          if (callsRef.current.length === 0 && p.peer) {
+            const incomingNum = historyNumber(p.peer);
+            setCallResult((cur) => (cur && incomingNum && cur.peer === incomingNum ? null : cur));
+          }
           upsertCall(id, p.peer, "ringing"); setSelectedId(id); incomingAlert(alertRef.current, classifyRingKind(p.peer || "")); void flashWindow(true);
           if (autoRef.current) setTimeout(() => nInvoke("sip_answer", { callId: id }).catch(() => {}), 600);
         } else if (p.state === "calling" || p.state === "ringing") upsertCall(id, p.peer, p.state === "ringing" ? "calling" : "calling");
         else if (p.state === "active") upsertCall(id, p.peer, "active");
         else if (p.state === "held") upsertCall(id, p.peer, "held");
         else if (p.state === "ended") {
+          const dndRejected = dndRejectedIdsRef.current.delete(id);
+          const wasTracked = callsRef.current.some((c) => c.id === id);
           const rawFail = p.reason !== undefined || p.reasonPhrase !== undefined ? { code: p.reason ?? null, phrase: p.reasonPhrase ?? null } : undefined;
-          if (!callsRef.current.some((c) => c.id === id) && p.peer) {
+          if (!shouldRecordEndedCallResult({ wasTracked, dndRejected, reason: p.reason ?? null })) return;
+          if (!wasTracked && p.peer) {
             const fail = rawFail ? formatSipFailure(rawFail.code, rawFail.phrase) : null;
             setCallResult(makeCallResult(p.peer, false, fail?.label));
             if (fail) notifyCallFailure(p.peer, fail);
@@ -513,9 +522,22 @@ function Softphone() {
   };
   useEffect(() => {
     if (!native) return;
-    if (!singleCallMode && (calls.length > 0 || callResult !== null)) void openCallWindow(true);
+    if (!singleCallMode && (calls.length > 0 || callResult !== null)) {
+      const estHeight = estimateCallWindowHeight({
+        hasCalls: calls.length > 0,
+        hasResult: callResult !== null,
+        hasCondoNotice: !!activeCondoNotice && dismissedNoticeKey !== condoNoticeKey,
+        ...(activeCondoNotice ? { condoNoticeLength: activeCondoNotice.message.length } : {}),
+        hasLastContact: !!lastContact,
+        isSpyActive: spyActive,
+      });
+      void openCallWindow(true, estHeight);
+    }
     else void closeCallWindow();
   }, [native, singleCallMode, calls.length, callResult]);
+  useEffect(() => {
+    if (native && reg === "registered") void nInvoke("sip_set_dnd", { enabled: dnd }).catch(() => {});
+  }, [native, reg, dnd]);
   useEffect(() => {
     if (native && !singleCallMode && (calls.length > 0 || callResult !== null)) void nEmit("call-state", callWinRef.current);
   }, [native, singleCallMode, calls, callResult, selectedId, muted, reg, lastContact, activeCondoNotice, dismissedNoticeKey, teamNotices, cloudMonitor.items]);
@@ -541,7 +563,10 @@ function Softphone() {
     if (!c.domain || !c.login) return;
     if (isNative()) {
       setReg("connecting");
-      try { await nInvoke("sip_register", { server: c.domain, user: c.user, login: c.login, password: c.password }); }
+      try {
+        await nInvoke("sip_register", { server: c.domain, user: c.user, login: c.login, password: c.password });
+        await nInvoke("sip_set_dnd", { enabled: dndRef.current }).catch(() => {});
+      }
       catch (err) { setReg("failed"); setLog(String(err)); }
       return;
     }
@@ -770,6 +795,7 @@ function Softphone() {
   }, [modalOpen, offDuty, singleCallMode, dialing, spyActive]);
   function applyDnd(next: boolean, reason = "") {
     setDnd(next); localStorage.setItem("dnd", next ? "1" : "0");
+    if (isNative()) void nInvoke("sip_set_dnd", { enabled: next }).catch(() => {});
     setDndReason(reason); if (reason) localStorage.setItem("dndReason", reason); else localStorage.removeItem("dndReason");
     const since = next ? Date.now() : null;
     setDndSince(since);

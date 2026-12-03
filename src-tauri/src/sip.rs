@@ -186,6 +186,7 @@ struct Inner {
     subs: HashMap<String, Sub>,
     calls: HashMap<String, Call>,
     active_call: Option<String>,
+    dnd: bool,
 }
 
 pub struct Engine {
@@ -212,7 +213,7 @@ impl Engine {
             sock, server, domain, cfg, ip, port, emit, ctl, running: AtomicBool::new(true),
             inner: Mutex::new(Inner {
                 pending: HashMap::new(), reg_call_id: format!("{}@softphone", rand_hex(20)), reg_tag: rand_hex(10),
-                reg_cseq: 0, next_reg: Instant::now(), registered: false, subs: HashMap::new(), calls: HashMap::new(), active_call: None,
+                reg_cseq: 0, next_reg: Instant::now(), registered: false, subs: HashMap::new(), calls: HashMap::new(), active_call: None, dnd: false,
             }),
         });
         (eng.emit)("sip-reg", json!({"state": "connecting"}));
@@ -523,6 +524,10 @@ impl Engine {
                     self.respond(&m, src, 486, "Busy Here", Some(&rand_hex(10)), None);
                     return;
                 }
+                if i.dnd {
+                    self.respond(&m, src, 486, "Busy Here", Some(&rand_hex(10)), None);
+                    return;
+                }
                 if let Some(active) = i.active_call.clone() { let _ = self.set_held(&mut i, &active, true); }
                 let tag = rand_hex(10);
                 let from = m.h("from").unwrap_or("").to_string();
@@ -803,6 +808,10 @@ impl Engine {
         });
         Ok(())
     }
+
+    pub fn set_dnd(&self, enabled: bool) {
+        self.inner.lock().unwrap().dnd = enabled;
+    }
 }
 
 #[cfg(test)]
@@ -853,7 +862,7 @@ mod tests {
             ip: "127.0.0.1".into(), port: 5060, emit: Box::new(|_, _| {}),
             inner: Mutex::new(Inner {
                 pending: HashMap::new(), reg_call_id: "reg".into(), reg_tag: "tag".into(), reg_cseq: 0,
-                next_reg: Instant::now(), registered: true, subs: HashMap::new(), calls: HashMap::new(), active_call: None,
+                next_reg: Instant::now(), registered: true, subs: HashMap::new(), calls: HashMap::new(), active_call: None, dnd: false,
             }),
             running: AtomicBool::new(false), ctl: Arc::new(MediaCtl::new()),
         }
@@ -983,5 +992,39 @@ mod tests {
         let req = i.pending.get(&format!("{spy} INFO")).expect("SIP INFO deve ser enviado no diálogo");
         assert_eq!(req.ctype, "application/dtmf-relay");
         assert_eq!(req.body, "Signal=*\r\nDuration=160\r\n");
+    }
+
+    #[test]
+    fn dnd_rejects_incoming_invite_silently_without_holding_active_call_or_blocking_outbound() {
+        let events = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let sink = events.clone();
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let server = "127.0.0.1:5099".parse().unwrap();
+        let e = Engine {
+            sock, server, domain: "192.168.200.11".into(),
+            cfg: Config { server: "192.168.200.11".into(), user: "2102".into(), login: "2102".into(), password: "secret".into() },
+            ip: "127.0.0.1".into(), port: 5060,
+            emit: Box::new(move |ev, payload| { sink.lock().unwrap().push((ev.to_string(), payload)); }),
+            inner: Mutex::new(Inner {
+                pending: HashMap::new(), reg_call_id: "reg".into(), reg_tag: "tag".into(), reg_cseq: 0,
+                next_reg: Instant::now(), registered: true, subs: HashMap::new(), calls: HashMap::new(), active_call: None, dnd: false,
+            }),
+            running: AtomicBool::new(false), ctl: Arc::new(MediaCtl::new()),
+        };
+        let active = e.call("16101", false).unwrap();
+        establish_outgoing(&e, &active);
+        e.set_dnd(true);
+        events.lock().unwrap().clear();
+        let invite = "INVITE sip:2102@127.0.0.1:5060 SIP/2.0\r\nVia: SIP/2.0/UDP 127.0.0.1:5099;branch=z9hG4bK-dnd\r\nFrom: \"Porta Externa\" <sip:16101@192.168.200.11>;tag=rem1\r\nTo: <sip:2102@192.168.200.11>\r\nCall-ID: incoming-dnd-1\r\nCSeq: 1 INVITE\r\nContact: <sip:16101@127.0.0.1:5099>\r\n\r\n";
+        e.on_request(Msg::parse(invite).unwrap(), server);
+        {
+            let i = e.inner.lock().unwrap();
+            assert!(!i.calls.contains_key("incoming-dnd-1"));
+            assert!(!i.calls[&active].held);
+            assert_eq!(i.active_call.as_deref(), Some(active.as_str()));
+        }
+        assert!(events.lock().unwrap().is_empty());
+        let outbound = e.call("180402", false).unwrap();
+        assert!(e.inner.lock().unwrap().calls.contains_key(&outbound));
     }
 }

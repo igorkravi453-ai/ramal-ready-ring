@@ -1,5 +1,16 @@
 // Ponte para o motor SIP nativo (UDP 5060) do app desktop Tauri.
-import { clampCallPosition, NATIVE_CALL_POSITION_KEY, readCallPosition, saveCallPosition } from "@/lib/call-position";
+import {
+  clampCallPosition,
+  clampCallSize,
+  DEFAULT_CALL_WINDOW_SIZE,
+  MIN_CALL_WINDOW_SIZE,
+  NATIVE_CALL_POSITION_KEY,
+  NATIVE_CALL_SIZE_KEY,
+  readCallPosition,
+  readCallSize,
+  saveCallPosition,
+  saveCallSize,
+} from "@/lib/call-position";
 export const isNative = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 export async function nInvoke<T = void>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -51,21 +62,42 @@ export async function closeMonitor() {
 }
 
 /** Abre (ou traz para frente) a janela flutuante independente de controle de chamadas. */
-export async function openCallWindow(onTop = true) {
+export async function openCallWindow(onTop = true, initialHeight?: number) {
   if (!isNative()) return;
   const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   const existing = await WebviewWindow.getByLabel("call");
   if (existing) { await existing.setFocus(); return; }
   const saved = readCallPosition(NATIVE_CALL_POSITION_KEY);
-  const win = new WebviewWindow("call", { url: "/?view=call", title: "Chamadas", width: 340, height: 255, minWidth: 280, minHeight: 190, decorations: false, shadow: true, alwaysOnTop: onTop, visible: !saved });
+  const savedSize = readCallSize(NATIVE_CALL_SIZE_KEY);
+  const targetSize = clampCallSize(
+    savedSize ?? { width: DEFAULT_CALL_WINDOW_SIZE.width, height: initialHeight ?? DEFAULT_CALL_WINDOW_SIZE.height },
+  );
+  const win = new WebviewWindow("call", {
+    url: "/?view=call",
+    title: "Chamadas",
+    width: targetSize.width,
+    height: targetSize.height,
+    minWidth: MIN_CALL_WINDOW_SIZE.width,
+    minHeight: MIN_CALL_WINDOW_SIZE.height,
+    decorations: false,
+    shadow: true,
+    alwaysOnTop: onTop,
+    visible: !saved,
+  });
   if (saved) {
     await win.once("tauri://created", async () => {
       try {
-        const { availableMonitors, primaryMonitor, PhysicalPosition } = await import("@tauri-apps/api/window");
+        const { availableMonitors, primaryMonitor, PhysicalPosition, PhysicalSize } = await import("@tauri-apps/api/window");
         const monitors = await availableMonitors();
         const monitor = monitors.find((m) => saved.x >= m.position.x && saved.x < m.position.x + m.size.width && saved.y >= m.position.y && saved.y < m.position.y + m.size.height) || await primaryMonitor() || monitors[0];
         if (monitor) {
-          const position = clampCallPosition(saved, { ...monitor.workArea.position, ...monitor.workArea.size }, { width: 340 * monitor.scaleFactor, height: 255 * monitor.scaleFactor });
+          const scale = monitor.scaleFactor || 1;
+          const logicalWork = { width: monitor.workArea.size.width / scale, height: monitor.workArea.size.height / scale };
+          const clampedLogical = clampCallSize(targetSize, logicalWork);
+          const physW = Math.round(clampedLogical.width * scale);
+          const physH = Math.round(clampedLogical.height * scale);
+          await win.setSize(new PhysicalSize(physW, physH));
+          const position = clampCallPosition(saved, { ...monitor.workArea.position, ...monitor.workArea.size }, { width: physW, height: physH });
           await win.setPosition(new PhysicalPosition(position.x, position.y));
         }
       } catch { /* Fall back to the OS-selected position if monitor lookup fails. */ }
@@ -79,7 +111,14 @@ export async function closeCallWindow() {
   const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   const win = await WebviewWindow.getByLabel("call");
   if (!win) return;
-  try { saveCallPosition(NATIVE_CALL_POSITION_KEY, await win.outerPosition()); } catch { /* Window may already be closed. */ }
+  try {
+    const [pos, size, scale] = await Promise.all([win.outerPosition(), win.outerSize(), win.scaleFactor()]);
+    saveCallPosition(NATIVE_CALL_POSITION_KEY, pos);
+    if (readCallSize(NATIVE_CALL_SIZE_KEY)) {
+      const factor = scale || 1;
+      saveCallSize(NATIVE_CALL_SIZE_KEY, clampCallSize({ width: size.width / factor, height: size.height / factor }));
+    }
+  } catch { /* Window may already be closed. */ }
   await win.close();
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { makeCallResult, shouldSendDialerDtmf } from "@/lib/call-result";
+import { makeCallResult, shouldRecordEndedCallResult, shouldSendDialerDtmf } from "@/lib/call-result";
 
 describe("digitação com janela flutuante", () => {
   it("digita o próximo ramal em vez de enviar DTMF durante chamada flutuante", () => {
@@ -30,5 +30,11 @@ describe("resultado para nova tentativa", () => {
   it("não oferece rediscagem de comandos DND ou escuta", () => {
     expect(makeCallResult("*79", false)).toBeNull();
     expect(makeCallResult("555", true)).toBeNull();
+  });
+  it("ignora chamadas recebidas recusadas em DND para não abrir Ligar de novo", () => {
+    expect(shouldRecordEndedCallResult({ wasTracked: false, dndRejected: true })).toBe(false);
+    expect(shouldRecordEndedCallResult({ wasTracked: false, dndRejected: false, reason: "missed" })).toBe(false);
+    expect(shouldRecordEndedCallResult({ wasTracked: true, dndRejected: false })).toBe(true);
+    expect(shouldRecordEndedCallResult({ wasTracked: false, dndRejected: false, reason: 486 })).toBe(true);
   });
 });

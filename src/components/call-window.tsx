@@ -8,7 +8,20 @@ import type { TeamNotice } from "@/lib/team-board";
 import { isNative, nEmit, nListen, setOnTop } from "@/lib/native-sip";
 import { TitleBar } from "@/components/softphone-ui";
 import { TransferModal } from "@/components/transfer-popover";
-import { clampCallPosition, NATIVE_CALL_POSITION_KEY, WEB_CALL_POSITION_KEY, readCallPosition, saveCallPosition } from "@/lib/call-position";
+import {
+  clampCallPosition,
+  clampCallSize,
+  DEFAULT_CALL_WINDOW_SIZE,
+  estimateCallWindowHeight,
+  NATIVE_CALL_POSITION_KEY,
+  NATIVE_CALL_SIZE_KEY,
+  WEB_CALL_POSITION_KEY,
+  readCallPosition,
+  readCallSize,
+  saveCallPosition,
+  saveCallSize,
+  type CallSize,
+} from "@/lib/call-position";
 
 export type CallStatus = "ringing" | "calling" | "active" | "held";
 export type UiCall = { id: string; peer: string; state: CallStatus; startedAt?: number };
@@ -93,10 +106,12 @@ function FloatingCallBody({
   state,
   now,
   onAction,
+  onUiChange,
 }: {
   state: CallWindowState;
   now: number;
   onAction: (a: CallWindowAction) => void;
+  onUiChange?: (ui: { newDial: boolean; showTransfer: boolean; sosSent: boolean }) => void;
 }) {
   const [newDial, setNewDial] = useState(false);
   const [target, setTarget] = useState("");
@@ -106,6 +121,10 @@ function FloatingCallBody({
   const selected = state.calls.find((c) => c.id === state.selectedId) || state.calls[0] || null;
   const callState = selected?.state || null;
   const isSpyCall = !!selected && historyNumber(selected.peer) === SPY_LISTEN_CODE;
+
+  useEffect(() => {
+    onUiChange?.({ newDial, showTransfer, sosSent });
+  }, [newDial, showTransfer, sosSent, onUiChange]);
 
   function sendSpyNext() {
     if (!selected) return;
@@ -198,14 +217,14 @@ function FloatingCallBody({
           <button onClick={dialNow} disabled={!target.trim() || !state.registered} className="rounded-lg bg-success px-3 py-1.5 text-xs font-medium text-success-foreground disabled:opacity-40">Ligar</button>
         </div>
       ) : selected ? (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-border bg-secondary/40 px-3 py-2">
-          <div className="min-w-0 flex-1">
-            <p className="truncate font-display text-base font-semibold text-foreground">{selected.peer}</p>
-            <p className={`text-[11px] tabular-nums ${callState === "held" ? "text-warning" : "text-primary"}`}>
+        <div className="flex flex-col gap-2 rounded-xl border border-border bg-secondary/40 px-3 py-2">
+          <div className="flex min-w-0 items-baseline justify-between gap-2">
+            <p className="min-w-0 truncate font-display text-sm font-semibold text-foreground" title={selected.peer}>{selected.peer}</p>
+            <p className={`shrink-0 whitespace-nowrap text-[11px] tabular-nums ${callState === "held" ? "text-warning" : "text-primary"}`}>
               {CALL_LABEL[selected.state]}{selected.startedAt ? ` · ${formatDuration(now - selected.startedAt)}` : ""}
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
             <button aria-label="Mudo" onClick={() => onAction({ type: "mute" })} disabled={callState !== "active"} className="rounded-full bg-secondary p-2 text-muted-foreground hover:text-foreground disabled:opacity-30">
               {state.muted ? <MicOff size={15} /> : <Mic size={15} />}
             </button>
@@ -316,6 +335,10 @@ export function CallWindowView() {
     calls: [], selectedId: null, muted: false, registered: false, ownExt: "", lastContact: null, onTop: true,
   });
   const [now, setNow] = useState(() => Date.now());
+  const [uiFlags, setUiFlags] = useState({ newDial: false, showTransfer: false, sosSent: false });
+  const manualSizeRef = useRef<CallSize | null>(readCallSize(NATIVE_CALL_SIZE_KEY));
+  const lastAppliedSizeRef = useRef<CallSize>(manualSizeRef.current ?? DEFAULT_CALL_WINDOW_SIZE);
+  const ignoreResizeUntilRef = useRef<number>(Date.now() + 450);
   const emitAction = (a: CallWindowAction) => { void nEmit("call-action", a); };
 
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
@@ -329,17 +352,71 @@ export function CallWindowView() {
   useEffect(() => {
     if (!isNative()) return;
     let disposed = false;
-    let unlisten: (() => void) | undefined;
+    const offs: (() => void)[] = [];
     void import("@tauri-apps/api/window").then(async ({ getCurrentWindow }) => {
-      const off = await getCurrentWindow().onMoved(({ payload }) => {
+      const win = getCurrentWindow();
+      const offMove = await win.onMoved(({ payload }) => {
         saveCallPosition(NATIVE_CALL_POSITION_KEY, payload);
       });
-      if (disposed) off(); else unlisten = off;
+      const offResize = await win.onResized(({ payload }) => {
+        if (Date.now() < ignoreResizeUntilRef.current) return;
+        void win.scaleFactor().then((scale) => {
+          if (disposed || Date.now() < ignoreResizeUntilRef.current) return;
+          const factor = scale || 1;
+          const logical = clampCallSize({ width: payload.width / factor, height: payload.height / factor });
+          const prev = lastAppliedSizeRef.current;
+          if (Math.abs(logical.width - prev.width) <= 2 && Math.abs(logical.height - prev.height) <= 2) return;
+          manualSizeRef.current = logical;
+          lastAppliedSizeRef.current = logical;
+          saveCallSize(NATIVE_CALL_SIZE_KEY, logical);
+        }).catch(() => {});
+      });
+      if (disposed) { offMove(); offResize(); } else { offs.push(offMove, offResize); }
     });
-    return () => { disposed = true; unlisten?.(); };
+    return () => { disposed = true; offs.forEach((off) => off()); };
   }, []);
 
   const selected = st.calls.find((c) => c.id === st.selectedId) || st.calls[0];
+  const isSpyActive = selected?.state === "active" && historyNumber(selected.peer) === SPY_LISTEN_CODE;
+  const estimatedHeight = estimateCallWindowHeight({
+    hasCalls: st.calls.length > 0,
+    hasResult: !!st.result,
+    hasCondoNotice: !!st.condoNotice && !st.condoNoticeDismissed,
+    ...(st.condoNotice ? { condoNoticeLength: st.condoNotice.message.length } : {}),
+    hasLastContact: !!st.lastContact,
+    isSpyActive,
+    newDial: uiFlags.newDial,
+    sosSent: uiFlags.sosSent,
+    showTransfer: uiFlags.showTransfer,
+  });
+  useEffect(() => {
+    if (!isNative() || manualSizeRef.current) return;
+    const desired: CallSize = { width: DEFAULT_CALL_WINDOW_SIZE.width, height: estimatedHeight };
+    const prev = lastAppliedSizeRef.current;
+    if (Math.abs(desired.width - prev.width) <= 1 && Math.abs(desired.height - prev.height) <= 1) return;
+    let cancelled = false;
+    void import("@tauri-apps/api/window").then(async ({ getCurrentWindow, currentMonitor, PhysicalPosition, PhysicalSize }) => {
+      if (cancelled || manualSizeRef.current) return;
+      const win = getCurrentWindow();
+      const [scale, pos, monitor] = await Promise.all([win.scaleFactor(), win.outerPosition(), currentMonitor()]);
+      if (cancelled || manualSizeRef.current) return;
+      const factor = scale || 1;
+      const workBounds = monitor ? { ...monitor.workArea.position, ...monitor.workArea.size } : null;
+      const clampedLogical = clampCallSize(desired, workBounds ? { width: workBounds.width / factor, height: workBounds.height / factor } : null);
+      const physW = Math.round(clampedLogical.width * factor);
+      const physH = Math.round(clampedLogical.height * factor);
+      lastAppliedSizeRef.current = clampedLogical;
+      ignoreResizeUntilRef.current = Date.now() + 400;
+      await win.setSize(new PhysicalSize(physW, physH));
+      if (workBounds) {
+        const clampedPos = clampCallPosition(pos, workBounds, { width: physW, height: physH });
+        if (clampedPos.x !== pos.x || clampedPos.y !== pos.y) {
+          await win.setPosition(new PhysicalPosition(clampedPos.x, clampedPos.y));
+        }
+      }
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [estimatedHeight]);
   useEffect(() => {
     if (!isNative() || selected?.state !== "active" || historyNumber(selected.peer) !== SPY_LISTEN_CODE) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -353,7 +430,7 @@ export function CallWindowView() {
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-card">
       <TitleBar title={selected ? `Chamada · ${selected.peer}` : st.result ? `Resultado · ${st.result.peer}` : "Controle de chamadas"} maximize={false} />
-      <FloatingCallBody state={st} now={now} onAction={emitAction} />
+      <FloatingCallBody state={st} now={now} onAction={emitAction} onUiChange={setUiFlags} />
     </div>
   );
 }
@@ -401,7 +478,7 @@ export function WebFloatingCall({
     <div
       ref={windowRef}
       style={{ left: pos.x, top: pos.y }}
-      className="fixed z-40 w-[330px] max-w-[calc(100vw-16px)]"
+      className="fixed z-40 w-[360px] max-w-[calc(100vw-16px)]"
       role="dialog"
       aria-label="Janela flutuante de chamadas"
     >
