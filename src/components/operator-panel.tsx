@@ -219,7 +219,7 @@ export function RankingTab({
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
       title="Passe o mouse ou clique para ver o ranking do plantão"
-      className={`absolute left-0 top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-0.5 rounded-r-lg border border-l-0 px-1 py-1.5 text-[9px] font-bold shadow transition ${open ? "border-warning bg-warning/35 text-warning" : "border-warning/60 bg-warning/20 text-warning hover:bg-warning/30"}`}
+      className={`absolute left-0 top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-0.5 rounded-r-md border border-l-0 px-1 py-1.5 text-[9px] font-semibold backdrop-blur transition ${open ? "border-warning/80 bg-warning/25 text-warning" : "border-border/70 bg-card/90 text-warning/90 hover:border-warning/60 hover:bg-warning/15"}`}
     >
       <Trophy size={11} />
       <span className="font-display tabular-nums leading-none">{ownCount}</span>
@@ -245,10 +245,10 @@ export function RankingDrawerPanel({
 }) {
   const ranking = buildShiftRanking(cloudItems, now, aliases);
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 flex-col">
       <div className="flex items-center justify-between gap-1">
-        <p className="flex items-center gap-1 font-display text-xs font-semibold text-warning">
-          <Trophy size={12} /> Ranking do plantão
+        <p className="flex items-center gap-1.5 font-display text-[11px] font-semibold text-warning">
+          <Trophy size={11} /> Ranking do plantão
         </p>
         {onClose && (
           <button type="button" aria-label="Fechar ranking" onClick={onClose} className="rounded p-0.5 text-muted-foreground hover:bg-secondary hover:text-foreground">
@@ -257,13 +257,13 @@ export function RankingDrawerPanel({
         )}
       </div>
       {ranking.length === 0 ? (
-        <p className="py-4 text-center text-[10px] text-muted-foreground">Sem operadores no plantão.</p>
+        <p className="py-2.5 text-center text-[10px] text-muted-foreground">Sem operadores no plantão.</p>
       ) : (
-        <ol className="mt-2 min-h-0 flex-1 space-y-1 overflow-y-auto">
+        <ol className="mt-1.5 max-h-[240px] space-y-1 overflow-y-auto">
           {ranking.map((r, i) => (
             <li
               key={r.ext}
-              className={`flex items-center justify-between gap-1.5 rounded-lg px-2 py-1 text-[11px] ${r.ext === ownExt ? "bg-primary/15 font-semibold text-foreground ring-1 ring-primary/30" : "bg-secondary/50 text-foreground"}`}
+              className={`flex items-center justify-between gap-1.5 rounded-lg px-2 py-1 text-[11px] ${r.ext === ownExt ? "bg-primary/12 font-semibold text-foreground ring-1 ring-primary/25" : "bg-secondary/40 text-foreground"}`}
             >
               <span className="flex min-w-0 items-center gap-1.5">
                 <span className={`w-4 shrink-0 text-center font-display text-[10px] font-bold ${i === 0 ? "text-warning" : "text-muted-foreground"}`}>{i + 1}º</span>
@@ -274,7 +274,7 @@ export function RankingDrawerPanel({
           ))}
         </ol>
       )}
-      <div className="mt-2 shrink-0 border-t border-border pt-1.5 text-[10px] text-muted-foreground">
+      <div className="mt-1.5 shrink-0 border-t border-border/60 pt-1.5 text-[10px] text-muted-foreground">
         <span>Você: <b className="text-foreground tabular-nums">{ownCount}</b></span>
       </div>
     </div>
@@ -298,10 +298,10 @@ export function MuralTab({
   onMouseLeave: () => void;
 }) {
   const tone = hasCondoAlert
-    ? "border-warning bg-warning/35 text-warning animate-pulse ring-1 ring-warning/60"
+    ? "border-warning bg-warning/30 text-warning animate-pulse ring-1 ring-warning/50"
     : count > 0 || open
-      ? "border-warning/60 bg-warning/20 text-warning hover:bg-warning/30"
-      : "border-border bg-secondary/70 text-muted-foreground hover:bg-secondary hover:text-foreground";
+      ? "border-warning/60 bg-warning/15 text-warning hover:bg-warning/25"
+      : "border-border/70 bg-card/90 text-muted-foreground hover:border-border hover:text-foreground";
   return (
     <button
       type="button"
@@ -311,7 +311,7 @@ export function MuralTab({
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
       title={hasCondoAlert ? "Alerta do condomínio em atendimento! Clique para ver" : "Passe o mouse ou clique para ver os avisos do mural"}
-      className={`absolute left-0 top-[calc(50%+52px)] z-30 flex -translate-y-1/2 flex-col items-center gap-0.5 rounded-r-lg border border-l-0 px-1 py-1.5 text-[9px] font-bold shadow transition ${tone}`}
+      className={`absolute left-0 top-[calc(50%+48px)] z-30 flex -translate-y-1/2 flex-col items-center gap-0.5 rounded-r-md border border-l-0 px-1 py-1.5 text-[9px] font-semibold backdrop-blur transition ${tone}`}
     >
       {hasCondoAlert ? <BellRing size={11} className="animate-bounce" /> : <Megaphone size={11} />}
       <span className="font-display tabular-nums leading-none">{hasCondoAlert ? "!" : count}</span>
@@ -337,10 +337,10 @@ export function MuralDrawerPanel({
 }) {
   const otherNotices = activeCondoNotice ? notices.filter((n) => n.id !== activeCondoNotice.id) : notices;
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
+    <div className="flex min-h-0 flex-col gap-1.5">
       <div className="flex shrink-0 items-center justify-between gap-1">
-        <p className="flex items-center gap-1 font-display text-xs font-semibold text-warning">
-          {activeCondoNotice && !condoDismissed ? <BellRing size={12} className="animate-bounce" /> : <Megaphone size={12} />}
+        <p className="flex items-center gap-1.5 font-display text-[11px] font-semibold text-warning">
+          {activeCondoNotice && !condoDismissed ? <BellRing size={11} className="animate-bounce" /> : <Megaphone size={11} />}
           Mural de avisos
         </p>
         {onClose && (
@@ -351,7 +351,7 @@ export function MuralDrawerPanel({
       </div>
 
       {activeCondoNotice && (
-        <div role="alert" className={`shrink-0 rounded-xl border p-2.5 ${condoDismissed ? "border-warning/40 bg-warning/10" : "border-warning bg-warning/20 ring-1 ring-warning/50"}`}>
+        <div role="alert" className={`shrink-0 rounded-xl border p-2 ${condoDismissed ? "border-warning/35 bg-warning/10" : "border-warning bg-warning/15 ring-1 ring-warning/40"}`}>
           <div className="flex items-center justify-between gap-1.5">
             <span className="flex items-center gap-1 rounded bg-warning/30 px-1.5 py-0.5 text-[10px] font-bold text-warning">
               <BellRing size={10} /> Cond. {activeCondoNotice.condoId}
@@ -367,7 +367,7 @@ export function MuralDrawerPanel({
               </button>
             )}
           </div>
-          <p className="mt-1.5 whitespace-pre-wrap break-words text-xs font-medium leading-snug text-foreground">
+          <p className="mt-1 whitespace-pre-wrap break-words text-[11px] font-medium leading-snug text-foreground">
             {activeCondoNotice.message}
           </p>
           {activeCondoNotice.authorName && (
@@ -378,13 +378,13 @@ export function MuralDrawerPanel({
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="max-h-[240px] overflow-y-auto">
         {otherNotices.length === 0 ? (
-          !activeCondoNotice && <p className="py-4 text-center text-[10px] text-muted-foreground">Nenhum aviso ativo no mural.</p>
+          !activeCondoNotice && <p className="py-2.5 text-center text-[10px] text-muted-foreground">Nenhum aviso ativo no mural.</p>
         ) : (
           <ul className="space-y-1.5">
             {otherNotices.map((n) => (
-              <li key={n.id} className="rounded-xl border border-warning/35 bg-warning/10 px-2.5 py-2">
+              <li key={n.id} className="rounded-xl border border-warning/30 bg-warning/10 px-2 py-1.5">
                 <div className="flex items-center justify-between gap-1 text-[10px]">
                   {n.condoId ? (
                     <span className="rounded bg-warning/25 px-1.5 py-0.5 font-semibold text-warning">Cond. {n.condoId}</span>

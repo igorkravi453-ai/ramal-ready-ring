@@ -2,7 +2,7 @@ import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const native = vi.hoisted(() => {
-  const handlers = new Map<string, (event: { payload: string }) => void>();
+  const handlers = new Map<string, (event: { payload: unknown }) => void>();
   const owner = {
     label: "main", outerPosition: vi.fn(async () => ({ x: 1620, y: 200 })),
     outerSize: vi.fn(async () => ({ width: 300, height: 600 })), scaleFactor: vi.fn(async () => 1),
@@ -24,7 +24,7 @@ vi.mock("@tauri-apps/api/window", () => ({
   PhysicalSize: class { constructor(public width: number, public height: number) {} },
 }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: async (name: string, handler: (event: { payload: string }) => void) => { native.handlers.set(name, handler); return () => native.handlers.delete(name); },
+  listen: async (name: string, handler: (event: { payload: unknown }) => void) => { native.handlers.set(name, handler); return () => native.handlers.delete(name); },
   emitTo: native.emitTo,
 }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
@@ -45,10 +45,14 @@ describe("painel lateral nativo", () => {
     const onClose = vi.fn();
     const view = render(<AttachedDrawer data={data} onEnter={() => {}} onLeave={() => {}} onClose={onClose} onDismiss={() => {}} />);
     await waitFor(() => expect(native.panel.show).toHaveBeenCalled());
-    expect(native.panel.setPosition).toHaveBeenCalledWith({ x: 1392, y: 200 });
+    expect(native.panel.setSize).toHaveBeenCalledWith({ width: 224, height: 126 });
+    expect(native.panel.setPosition).toHaveBeenCalledWith({ x: 1396, y: 437 });
     expect(native.owner.setSize).not.toHaveBeenCalled();
     expect(native.owner.setPosition).not.toHaveBeenCalled();
-    expect(native.options).toHaveBeenCalledWith(expect.stringMatching(/^drawer-main-/), expect.objectContaining({ parent: "main", resizable: false, skipTaskbar: true, decorations: false, focus: false }));
+    expect(native.options).toHaveBeenCalledWith(expect.stringMatching(/^drawer-main-/), expect.objectContaining({ parent: "main", resizable: false, skipTaskbar: true, decorations: false, transparent: true, shadow: false, focus: false }));
+    act(() => native.handlers.get("drawer-size-main")?.({ payload: { height: 180 } }));
+    await waitFor(() => expect(native.panel.setSize).toHaveBeenLastCalledWith({ width: 224, height: 180 }));
+    expect(native.panel.setPosition).toHaveBeenLastCalledWith({ x: 1396, y: 410 });
     act(() => native.handlers.get("drawer-action-main")?.({ payload: "close" }));
     expect(onClose).toHaveBeenCalledTimes(1);
     view.unmount();

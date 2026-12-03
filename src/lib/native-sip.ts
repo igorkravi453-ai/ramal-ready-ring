@@ -41,7 +41,7 @@ export async function openMonitor(onTop: boolean) {
   const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   const existing = await WebviewWindow.getByLabel("monitor");
   if (existing) { await existing.setFocus(); return; }
-  new WebviewWindow("monitor", { url: "/?view=monitor", title: "Monitoramento", width: 460, height: 520, minWidth: 300, minHeight: 280, decorations: false, shadow: true, alwaysOnTop: onTop });
+  new WebviewWindow("monitor", { url: "/?view=monitor", title: "Monitoramento", width: 460, height: 520, minWidth: 300, minHeight: 280, decorations: false, shadow: true, dragDropEnabled: false, alwaysOnTop: onTop });
 }
 
 export async function closeMonitor() {
@@ -57,7 +57,7 @@ export async function openCallWindow(onTop = true) {
   const existing = await WebviewWindow.getByLabel("call");
   if (existing) { await existing.setFocus(); return; }
   const saved = readCallPosition(NATIVE_CALL_POSITION_KEY);
-  const win = new WebviewWindow("call", { url: "/?view=call", title: "Chamadas", width: 340, height: 235, minWidth: 280, maxWidth: 340, minHeight: 190, decorations: false, shadow: true, alwaysOnTop: onTop, visible: !saved });
+  const win = new WebviewWindow("call", { url: "/?view=call", title: "Chamadas", width: 340, height: 255, minWidth: 280, minHeight: 190, decorations: false, shadow: true, alwaysOnTop: onTop, visible: !saved });
   if (saved) {
     await win.once("tauri://created", async () => {
       try {
@@ -65,7 +65,7 @@ export async function openCallWindow(onTop = true) {
         const monitors = await availableMonitors();
         const monitor = monitors.find((m) => saved.x >= m.position.x && saved.x < m.position.x + m.size.width && saved.y >= m.position.y && saved.y < m.position.y + m.size.height) || await primaryMonitor() || monitors[0];
         if (monitor) {
-          const position = clampCallPosition(saved, { ...monitor.workArea.position, ...monitor.workArea.size }, { width: 340 * monitor.scaleFactor, height: 235 * monitor.scaleFactor });
+          const position = clampCallPosition(saved, { ...monitor.workArea.position, ...monitor.workArea.size }, { width: 340 * monitor.scaleFactor, height: 255 * monitor.scaleFactor });
           await win.setPosition(new PhysicalPosition(position.x, position.y));
         }
       } catch { /* Fall back to the OS-selected position if monitor lookup fails. */ }

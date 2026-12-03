@@ -1,0 +1,77 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/interactions", () => ({ useSupervisorInteractions: () => ({}) }));
+vi.mock("@/lib/cloud-extras", () => ({ useSupervisorAlerts: () => ({ alerts: [], dismiss: vi.fn() }) }));
+vi.mock("@/lib/team-board", () => ({
+  setOperatorMessagingEnabled: vi.fn(),
+  useTeamNotices: () => [],
+  useTeamSettings: () => ({ messagingEnabled: true }),
+}));
+
+import { OpsPanel, DEFAULT_SEMAFORO } from "@/components/softphone-ui";
+import { WebFloatingCall, type CallWindowState } from "@/components/call-window";
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+describe("organizador por pointer events e aviso do mural na janela flutuante", () => {
+  it("reordena estações ao arrastar com pointer events sem depender de HTML5 DnD", () => {
+    const onOrderChange = vi.fn();
+    const contacts = [
+      { id: "1", name: "Estc. 01", ext: "2001", blf: true },
+      { id: "2", name: "Estc. 02", ext: "2002", blf: true },
+      { id: "3", name: "Estc. 03", ext: "2003", blf: true },
+    ];
+    const { container } = render(
+      <OpsPanel
+        contacts={contacts}
+        pres={{ "2001": "idle", "2002": "idle", "2003": "idle" }}
+        presSince={{}}
+        now={Date.now()}
+        semaforo={DEFAULT_SEMAFORO}
+        onCall={() => {}}
+        onAdd={() => {}}
+        onRemove={() => {}}
+        onOrderChange={onOrderChange}
+        registered
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Organizar posições" }));
+    const first = container.querySelector('[data-station-ext="2001"]')!;
+    const third = container.querySelector('[data-station-ext="2003"]')!;
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true,
+      value: vi.fn(() => third),
+    });
+
+    fireEvent.pointerDown(first, { button: 0, clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(window, { clientX: 200, clientY: 20 });
+    fireEvent.pointerUp(window, { clientX: 200, clientY: 20 });
+
+    expect(onOrderChange).toHaveBeenCalledWith(["2002", "2003", "2001"]);
+  });
+
+  it("exibe o aviso do mural do condomínio dentro da janela flutuante e confirma Ciente", () => {
+    const onAction = vi.fn();
+    const state: CallWindowState = {
+      calls: [{ id: "c1", peer: "180402", state: "active", startedAt: Date.now() - 4000 }],
+      selectedId: "c1",
+      muted: false,
+      registered: true,
+      ownExt: "2003",
+      lastContact: null,
+      condoNotice: { id: "n1", condoId: "180", message: "Portão social em manutenção", authorName: "Igor" },
+      condoNoticeKey: "c1:n1",
+      condoNoticeDismissed: false,
+      onTop: true,
+    };
+
+    render(<WebFloatingCall state={state} now={Date.now()} onAction={onAction} onDock={() => {}} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Cond. 180");
+    expect(screen.getByRole("alert")).toHaveTextContent("Portão social em manutenção");
+
+    fireEvent.click(screen.getByRole("button", { name: "Ciente do aviso do condomínio" }));
+    expect(onAction).toHaveBeenCalledWith({ type: "dismissNotice", key: "c1:n1" });
+  });
+});

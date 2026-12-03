@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2, X, Minus, Square, MessageSquare, MessageSquareOff, Megaphone, ArrowUpDown, Pencil, KeyRound, AlertTriangle, Check, Headphones, GripVertical, LifeBuoy, SkipForward } from "lucide-react";
 import { callDurationAlert, formatDuration, freshCloud, isEditableElement, isPhysicalDndReason, mergeContactsWithCloud, orderContacts, reorderStation, resolveStationPresence, spyListenCode, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
 import { useCloudPresenceMonitor } from "@/lib/cloud-presence";
@@ -67,6 +67,9 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
   const [organizing, setOrganizing] = useState(false);
   const [dragExt, setDragExt] = useState<string | null>(null);
   const [dragOverExt, setDragOverExt] = useState<string | null>(null);
+  const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
+  const dragStateRef = useRef<{ ext: string; label: string; over: string | null } | null>(null);
+  const orderArgsRef = useRef<{ stationOrder: string[]; visibleExts: string[]; onOrderChange: ((order: string[]) => void) | undefined }>({ stationOrder, visibleExts: [], onOrderChange });
   const [editingExt, setEditingExt] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
   const [showPinModal, setShowPinModal] = useState(false);
@@ -80,6 +83,45 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
   const p = (c: Contact): Presence => c.blf ? pres[c.ext] || "unknown" : "unknown";
   const ordered = orderContacts(contacts, stationOrder);
   const visibleExts = ordered.map((c) => c.ext);
+  orderArgsRef.current = { stationOrder, visibleExts, onOrderChange };
+
+  useEffect(() => {
+    if (!dragExt) return;
+    const readTargetExt = (x: number, y: number): string | null => {
+      const el = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-station-ext]");
+      return el?.dataset["stationExt"] || null;
+    };
+    const onMove = (e: PointerEvent) => {
+      if (Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) setDragPos({ x: e.clientX, y: e.clientY });
+      const over = readTargetExt(e.clientX, e.clientY);
+      if (dragStateRef.current) dragStateRef.current.over = over;
+      setDragOverExt(over);
+    };
+    const finish = (commit: boolean, x?: number, y?: number) => {
+      const cur = dragStateRef.current;
+      if (commit && cur) {
+        const over = (typeof x === "number" && typeof y === "number" ? readTargetExt(x, y) : null) || cur.over;
+        if (over && over !== cur.ext) {
+          const { stationOrder: ord, visibleExts: vis, onOrderChange: cb } = orderArgsRef.current;
+          cb?.(reorderStation(ord, vis, cur.ext, over));
+        }
+      }
+      dragStateRef.current = null;
+      setDragExt(null);
+      setDragOverExt(null);
+      setDragPos(null);
+    };
+    const onUp = (e: PointerEvent) => finish(true, e.clientX, e.clientY);
+    const onCancel = () => finish(false);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+    };
+  }, [dragExt]);
   const sosExts = new Set(supAlerts.alerts.filter((a) => a.kind === "sos_call").map((a) => a.ext));
   const list = ordered.filter((c) => {
     if (filter === "all") return true;
@@ -166,13 +208,16 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
     return (
       <li
         key={c.id}
-        draggable={organizing}
-        onDragStart={(e) => { setDragExt(c.ext); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", c.ext); }}
-        onDragOver={(e) => { if (organizing && dragExt) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setDragOverExt(c.ext); } }}
-        onDragLeave={() => { if (dragOverExt === c.ext) setDragOverExt(null); }}
-        onDrop={(e) => { e.preventDefault(); if (organizing && dragExt && dragExt !== c.ext) onOrderChange?.(reorderStation(stationOrder, visibleExts, dragExt, c.ext)); setDragExt(null); setDragOverExt(null); }}
-        onDragEnd={() => { setDragExt(null); setDragOverExt(null); }}
-        className={`group relative rounded-lg border px-2 py-1.5 transition ${dragExt === c.ext ? "opacity-40" : ""} ${dragOverExt === c.ext && dragExt && dragExt !== c.ext ? "ring-2 ring-primary" : ""} hover:bg-secondary ${cardTone} ${organizing ? "cursor-grab active:cursor-grabbing ring-1 ring-primary/30" : ""}`}
+        data-station-ext={c.ext}
+        onPointerDown={(e) => {
+          if (!organizing || e.button > 0) return;
+          e.preventDefault();
+          dragStateRef.current = { ext: c.ext, label: `${displayName} (${c.ext})`, over: c.ext };
+          setDragExt(c.ext);
+          setDragOverExt(c.ext);
+          setDragPos(Number.isFinite(e.clientX) && Number.isFinite(e.clientY) ? { x: e.clientX, y: e.clientY } : null);
+        }}
+        className={`group relative rounded-lg border px-2 py-1.5 transition ${dragExt === c.ext ? "opacity-40" : ""} ${dragOverExt === c.ext && dragExt && dragExt !== c.ext ? "ring-2 ring-primary scale-[1.01]" : ""} hover:bg-secondary ${cardTone} ${organizing ? "touch-none select-none cursor-grab active:cursor-grabbing ring-1 ring-primary/30" : ""}`}
       >
         {isEditing ? (
           <div className="flex items-center gap-1 pr-1">
@@ -381,6 +426,16 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
         {list.length === 0 && <p className="py-10 text-center text-xs text-muted-foreground">Nenhuma estação ativa no momento. Assim que um operador abrir o Softphone ele aparece aqui automaticamente.</p>}
         {list.length > 0 && <ul className="grid grid-cols-[repeat(auto-fill,minmax(175px,1fr))] gap-1.5">{list.map(card)}</ul>}
       </div>
+      {dragExt && dragPos && dragStateRef.current && (
+        <div
+          aria-hidden
+          style={{ left: dragPos.x + 12, top: dragPos.y + 12 }}
+          className="pointer-events-none fixed z-50 flex items-center gap-1.5 rounded-lg border border-primary bg-card/95 px-2.5 py-1 text-[11px] font-medium text-foreground shadow-xl backdrop-blur"
+        >
+          <GripVertical size={12} className="text-primary" />
+          <span>{dragStateRef.current.label}</span>
+        </div>
+      )}
       {showPinModal && <CentralPinModal onClose={() => setShowPinModal(false)} />}
       {showNoticeModal && <NoticeBoardModal notices={teamNotices} authorName={senderName} now={now} onClose={() => setShowNoticeModal(false)} />}
       {interactTarget && (
@@ -486,7 +541,7 @@ export function MonitorView() {
     <div className="flex h-screen flex-col overflow-hidden bg-background">
       <TitleBar title="Monitoramento de operadores" />
       <OpsPanel fill contacts={contacts} pres={st?.pres || {}} presSince={st?.presSince || {}} dndReasons={st?.dndReasons || {}} aa={st?.aa || {}} activeCalls={st?.activeCalls || {}} callsAnswered={st?.callsAnswered || {}} stationOrder={st?.stationOrder || []} stationAliases={st?.stationAliases || {}} cloudLive={!!st?.cloudLive} senderExt={st?.senderExt || ""} senderName={st?.senderName || "Supervisão"} now={now} semaforo={st?.semaforo || DEFAULT_SEMAFORO} registered={!!st?.registered} spyActive={!!st?.spyActive}
-        onCall={(ext) => nEmit("monitor-dial", ext)} onSpyNext={() => { void nEmit("monitor-dtmf", "*"); }} onAdd={() => setAdding(true)} onRemove={(id) => nEmit("monitor-contacts", contacts.filter((c) => !c.auto && c.id !== id))} onOrderChange={(ord) => nEmit("monitor-order", ord)} onRename={(ext, alias) => nEmit("monitor-rename", { ext, alias })} />
+        onCall={(ext) => nEmit("monitor-dial", ext)} onSpyNext={() => { void nEmit("monitor-dtmf", "*"); }} onAdd={() => setAdding(true)} onRemove={(id) => nEmit("monitor-contacts", contacts.filter((c) => !c.auto && c.id !== id))} onOrderChange={(ord) => { setSt((cur) => (cur ? { ...cur, stationOrder: ord } : cur)); void nEmit("monitor-order", ord); }} onRename={(ext, alias) => nEmit("monitor-rename", { ext, alias })} />
       {adding && <ContactModal onClose={() => setAdding(false)} onAdd={(c) => { nEmit("monitor-contacts", [...contacts.filter((x) => !x.auto), c]); setAdding(false); }} />}
     </div>
   );

@@ -951,7 +951,7 @@ function Softphone() {
       <main className={`flex min-h-0 flex-1 justify-center ${native ? "overflow-hidden" : "items-center p-4"}`}>
         <audio ref={audioRef} autoPlay />
         <div className={`flex w-full ${native ? "h-full" : `gap-3 ${showPanel ? "max-w-[760px]" : "max-w-[290px]"}`}`}>
-          <div className={`relative flex min-h-0 ${native ? "ml-auto h-full w-full min-w-0 max-w-[300px]" : "w-full max-w-[290px] shrink-0"}`}>
+          <div className={`relative flex min-h-0 ${native ? "h-full w-full min-w-0" : "w-full max-w-[290px] shrink-0"}`}>
             <div className={`phone-shell relative flex min-h-0 w-full flex-col overflow-hidden bg-card bg-[radial-gradient(120%_50%_at_50%_0%,color-mix(in_oklch,var(--primary)_10%,transparent),transparent)] p-2.5 ${native ? "h-full" : "h-[min(600px,calc(100dvh-2rem))] rounded-3xl border border-border/50 shadow-[var(--shadow-phone)]"}`}>
             <header className="flex shrink-0 items-center gap-0.5">
               <div className="min-w-0 flex-1">
@@ -1117,7 +1117,7 @@ function Softphone() {
               )}
             </div>
 
-            <div className="phone-keypad mt-1 grid min-h-[124px] flex-1 place-items-center grid-cols-3 grid-rows-[repeat(4,minmax(0,1fr))] gap-1 px-2">
+            <div className="phone-keypad mx-auto mt-1 grid min-h-[124px] w-full max-w-[260px] flex-1 place-items-center grid-cols-3 grid-rows-[repeat(4,minmax(0,1fr))] gap-1 px-2">
               {KEYS.map(([k, sub]) => (
                 <button key={k} onMouseDown={(e) => e.preventDefault()} onClick={() => press(k)} className="flex aspect-square h-full min-h-0 max-h-11 flex-col items-center justify-center rounded-full bg-secondary/70 text-foreground ring-1 ring-border/40 transition active:scale-90 active:bg-primary/20 hover:bg-accent">
                   <span className="font-display text-base leading-none">{k}</span>{sub && <span className="mt-0.5 text-[7px] leading-none tracking-widest text-muted-foreground [@media(max-height:530px)]:hidden">{sub}</span>}
@@ -1164,7 +1164,7 @@ function Softphone() {
                       : `${ownExt ? `Ramal ${ownExt} · ` : ""}identifique-se para começar`}
                   </p>
                 </div>
-                <label className="w-full text-left text-[11px] text-muted-foreground">
+                <label className="mx-auto w-full max-w-[250px] text-left text-[11px] text-muted-foreground">
                   Operador no plantão
                   <input
                     autoFocus
@@ -1187,9 +1187,9 @@ function Softphone() {
                 onMouseEnter={enterRank}
                 onMouseLeave={leaveRank}
                 aria-label="Gaveta do ranking do plantão"
-                className="absolute right-full top-1/2 z-30 flex max-h-[82%] w-[216px] -translate-y-1/2 flex-col pr-1.5"
+                className="absolute right-full top-1/2 z-30 flex max-h-[82%] w-[224px] -translate-y-1/2 flex-col pr-1.5"
               >
-                <div className="flex min-h-0 flex-1 flex-col rounded-2xl border border-warning/50 bg-card/95 p-2.5 shadow-xl backdrop-blur">
+                <div className="flex min-h-0 flex-col rounded-2xl border border-warning/45 bg-card p-2.5 shadow-lg">
                   <RankingDrawerPanel cloudItems={cloudMonitor.items} aliases={stationAliases} ownExt={ownExt} ownCount={callsAnswered} now={now} onClose={closeRank} />
                 </div>
               </aside>
@@ -1199,9 +1199,9 @@ function Softphone() {
                 onMouseEnter={enterMural}
                 onMouseLeave={leaveMural}
                 aria-label="Gaveta do mural de avisos"
-                className="absolute right-full top-1/2 z-30 flex max-h-[82%] w-[228px] -translate-y-1/2 flex-col pr-1.5"
+                className="absolute right-full top-1/2 z-30 flex max-h-[82%] w-[224px] -translate-y-1/2 flex-col pr-1.5"
               >
-                <div className="flex min-h-0 flex-1 flex-col rounded-2xl border border-warning/50 bg-card/95 p-2.5 shadow-xl backdrop-blur">
+                <div className="flex min-h-0 flex-col rounded-2xl border border-warning/45 bg-card p-2.5 shadow-lg">
                   <MuralDrawerPanel activeCondoNotice={activeCondoNotice} condoDismissed={!hasCondoAlert} notices={teamNotices} now={now} onDismissCondo={dismissCondoNotice} onClose={closeMural} />
                 </div>
               </aside>
