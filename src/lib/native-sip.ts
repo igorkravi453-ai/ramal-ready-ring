@@ -112,7 +112,7 @@ export async function closeCallWindow() {
   const win = await WebviewWindow.getByLabel("call");
   if (!win) return;
   try {
-    const [pos, size, scale] = await Promise.all([win.outerPosition(), win.outerSize(), win.scaleFactor()]);
+    const [pos, size, scale] = await Promise.all([win.outerPosition(), win.innerSize(), win.scaleFactor()]);
     saveCallPosition(NATIVE_CALL_POSITION_KEY, pos);
     if (readCallSize(NATIVE_CALL_SIZE_KEY)) {
       const factor = scale || 1;

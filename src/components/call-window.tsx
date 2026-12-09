@@ -1,6 +1,6 @@
 import type { CallResult } from "@/lib/call-result";
 import { Button } from "@/components/ui/button";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BellRing, Clock, LifeBuoy, Mic, MicOff, Pause, Phone, PhoneForwarded, PhoneOff, Play, Plus, X } from "lucide-react";
 import { formatDuration, formatRelativeAge, historyNumber, isEditableElement, SPY_LISTEN_CODE } from "@/lib/softphone";
 import type { LastContact } from "@/lib/cloud-extras";
@@ -217,60 +217,38 @@ function FloatingCallBody({
           <button onClick={dialNow} disabled={!target.trim() || !state.registered} className="rounded-lg bg-success px-3 py-1.5 text-xs font-medium text-success-foreground disabled:opacity-40">Ligar</button>
         </div>
       ) : selected ? (
-        <div className="flex flex-col gap-2 rounded-xl border border-border bg-secondary/40 px-3 py-2">
+        <div className="flex flex-col gap-2 rounded-xl border border-border bg-secondary/40 px-2.5 py-2">
           <div className="flex min-w-0 items-baseline justify-between gap-2">
             <p className="min-w-0 truncate font-display text-sm font-semibold text-foreground" title={selected.peer}>{selected.peer}</p>
-            <p className={`shrink-0 whitespace-nowrap text-[11px] tabular-nums ${callState === "held" ? "text-warning" : "text-primary"}`}>
+            <p className={`shrink-0 whitespace-nowrap rounded-full bg-background/60 px-2 py-0.5 text-[10px] font-medium tabular-nums ${callState === "held" ? "text-warning" : "text-primary"}`}>
               {CALL_LABEL[selected.state]}{selected.startedAt ? ` · ${formatDuration(now - selected.startedAt)}` : ""}
             </p>
           </div>
-          <div className="flex flex-wrap items-center justify-end gap-1.5">
-            <button aria-label="Mudo" onClick={() => onAction({ type: "mute" })} disabled={callState !== "active"} className="rounded-full bg-secondary p-2 text-muted-foreground hover:text-foreground disabled:opacity-30">
+          <div className="flex items-center gap-1.5">
+            <CtrlButton label={state.muted ? "Mudo" : "Mic"} aria="Mudo" onClick={() => onAction({ type: "mute" })} disabled={callState !== "active"} active={state.muted}>
               {state.muted ? <MicOff size={15} /> : <Mic size={15} />}
-            </button>
-            {callState === "active" && (
-              <button aria-label="Espera" onClick={() => onAction({ type: "hold", id: selected.id })} className="flex items-center gap-1 rounded-full bg-warning/15 px-2.5 py-1.5 text-[11px] font-medium text-warning hover:bg-warning/25">
-                <Pause size={12} /> Espera
-              </button>
-            )}
-            {callState === "held" && (
-              <button aria-label="Retomar" onClick={() => onAction({ type: "resume", id: selected.id })} className="flex items-center gap-1 rounded-full bg-success/15 px-2.5 py-1.5 text-[11px] font-medium text-success hover:bg-success/25">
-                <Play size={12} /> Retomar
-              </button>
-            )}
-            {(callState === "active" || callState === "held") && (
-              <button aria-label="Transferir" title="Transferir chamada" onClick={() => setShowTransfer(true)} className="rounded-full bg-primary/15 p-2 text-primary hover:bg-primary/25">
-                <PhoneForwarded size={14} />
-              </button>
-            )}
-            {(callState === "active" || callState === "held") && !isSpyCall && (
-              <button
-                aria-label="Pedir apoio"
-                title={sosSent ? "Apoio solicitado à supervisão" : "Pedir apoio urgente à supervisão nesta chamada"}
-                disabled={sosSent}
-                onClick={requestSos}
-                className={`rounded-full p-2 transition ${sosSent ? "bg-destructive text-destructive-foreground" : "bg-destructive/15 text-destructive hover:bg-destructive/25"}`}
-              >
-                <LifeBuoy size={14} />
-              </button>
-            )}
-            {callState === "ringing" ? (
-              <>
-                <button aria-label="Atender" onClick={() => onAction({ type: "answer", id: selected.id })} className="flex h-8 w-8 items-center justify-center rounded-full bg-success text-success-foreground"><Phone size={15} /></button>
-                <button aria-label="Recusar" onClick={() => onAction({ type: "hangup", id: selected.id })} className="flex h-8 w-8 items-center justify-center rounded-full bg-destructive text-destructive-foreground"><PhoneOff size={15} /></button>
-              </>
+            </CtrlButton>
+            {callState === "held" ? (
+              <CtrlButton label="Retomar" aria="Retomar" tone="success" onClick={() => onAction({ type: "resume", id: selected.id })}><Play size={15} /></CtrlButton>
             ) : (
-              <button aria-label="Desligar" onClick={() => onAction({ type: "hangup", id: selected.id })} className="flex h-8 w-8 items-center justify-center rounded-full bg-destructive text-destructive-foreground"><PhoneOff size={15} /></button>
+              <CtrlButton label="Espera" aria="Espera" tone="warning" disabled={callState !== "active"} onClick={() => onAction({ type: "hold", id: selected.id })}><Pause size={15} /></CtrlButton>
             )}
+            <CtrlButton label="Transferir" aria="Transferir" disabled={callState !== "active" && callState !== "held"} onClick={() => setShowTransfer(true)}><PhoneForwarded size={15} /></CtrlButton>
+            <div className="ml-auto flex items-center gap-1.5">
+              {callState === "ringing" && (
+                <button aria-label="Atender" onClick={() => onAction({ type: "answer", id: selected.id })} className="flex h-10 w-10 items-center justify-center rounded-full bg-success text-success-foreground shadow-md transition hover:brightness-110"><Phone size={17} /></button>
+              )}
+              <button aria-label={callState === "ringing" ? "Recusar" : "Desligar"} onClick={() => onAction({ type: "hangup", id: selected.id })} className="flex h-10 w-10 items-center justify-center rounded-full bg-destructive text-destructive-foreground shadow-md transition hover:brightness-110"><PhoneOff size={17} /></button>
+            </div>
           </div>
         </div>
       ) : state.result ? (
-        <div role="status" className="flex min-h-0 flex-col gap-2 rounded-lg border border-border bg-secondary/40 p-2">
+        <div role="status" className="flex min-h-0 flex-col gap-2 rounded-xl border border-border bg-secondary/40 p-2.5">
           <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0"><p className="truncate font-display text-base font-semibold">{state.result.peer}</p><p className={`break-words text-xs ${state.result.failed ? "text-destructive" : "text-muted-foreground"}`}>{state.result.label}</p></div>
+            <div className="min-w-0"><p className="truncate font-display text-sm font-semibold">{state.result.peer}</p><p className={`break-words text-xs ${state.result.failed ? "text-destructive" : "text-muted-foreground"}`}>{state.result.label}</p></div>
             <Button size="icon" variant="ghost" aria-label="Fechar resultado da chamada" onClick={() => onAction({ type: "dismissResult" })}><X size={14} /></Button>
           </div>
-          <Button size="sm" disabled={!state.registered || state.calls.length >= 4} aria-label="Tentar novamente" onClick={() => { if (state.result) onAction({ type: "dial", target: state.result.peer }); }} className="bg-success text-success-foreground hover:bg-success/90"><Phone size={14} /> Tentar novamente</Button>
+          <Button size="sm" disabled={!state.registered || state.calls.length >= 4} aria-label="Tentar novamente" className="h-8 bg-success text-success-foreground hover:bg-success/90" onClick={() => { if (state.result) onAction({ type: "dial", target: state.result.peer }); }}><Phone size={14} /> Tentar novamente</Button>
         </div>
       ) : (
         <p className="py-4 text-center text-xs text-muted-foreground">Nenhuma chamada ativa.</p>
@@ -299,11 +277,6 @@ function FloatingCallBody({
         </div>
       )}
 
-      {sosSent && (
-        <p role="status" className="rounded-lg border border-destructive/50 bg-destructive/15 px-2.5 py-1 text-center text-[10px] font-semibold text-destructive">
-          Pedido de apoio enviado à supervisão
-        </p>
-      )}
       {selected?.state === "active" && isSpyCall && (
         <Button variant="outline" size="sm" aria-label="Alternar chamada em escuta" title="Enviar * ao Issabel para ouvir a próxima chamada" onClick={sendSpyNext} className={`w-full shrink-0 ${dtmfFlash ? "border-primary bg-primary/20 text-primary" : "text-primary"}`}>
           {dtmfFlash ? "Sinal * enviado…" : "* · Próxima chamada"}
@@ -316,6 +289,9 @@ function FloatingCallBody({
         canCall={state.registered && state.calls.length < 4}
         onCallColleague={(ext) => onAction({ type: "dial", target: ext })}
       />
+      {selected && (callState === "active" || callState === "held") && !isSpyCall && !newDial && (
+        <HoldToSos sent={sosSent} onConfirm={requestSos} />
+      )}
       {showTransfer && selected && (
         <TransferModal
           calls={state.calls}
@@ -325,6 +301,65 @@ function FloatingCallBody({
           onClose={() => setShowTransfer(false)}
         />
       )}
+    </div>
+  );
+}
+
+function CtrlButton({ label, aria, onClick, disabled, active, tone, children }: {
+  label: string; aria: string; onClick: () => void; disabled?: boolean; active?: boolean; tone?: "warning" | "success"; children: ReactNode;
+}) {
+  const toneCls = tone === "warning" ? "text-warning" : tone === "success" ? "text-success" : active ? "text-destructive" : "text-foreground";
+  return (
+    <button aria-label={aria} title={label} onClick={onClick} disabled={disabled}
+      className={`flex w-[52px] flex-col items-center gap-0.5 rounded-lg py-1 transition hover:bg-card disabled:opacity-30 disabled:hover:bg-transparent ${toneCls}`}>
+      <span className="flex h-7 w-7 items-center justify-center rounded-full bg-card/80 ring-1 ring-border">{children}</span>
+      <span className="text-[9px] font-medium text-muted-foreground">{label}</span>
+    </button>
+  );
+}
+
+const SOS_HOLD_MS = 1200;
+
+/** Pedir apoio isolado: precisa segurar o botão para enviar, evitando toque acidental. */
+export function HoldToSos({ sent, onConfirm }: { sent: boolean; onConfirm: () => void }) {
+  const [progress, setProgress] = useState(0);
+  const timerRef = useRef<number | null>(null);
+  const startRef = useRef(0);
+  const stop = () => { if (timerRef.current) window.clearInterval(timerRef.current); timerRef.current = null; setProgress(0); };
+  useEffect(() => stop, []);
+  const start = () => {
+    if (sent || timerRef.current) return;
+    startRef.current = Date.now();
+    timerRef.current = window.setInterval(() => {
+      const p = Math.min(1, (Date.now() - startRef.current) / SOS_HOLD_MS);
+      setProgress(p);
+      if (p >= 1) { stop(); onConfirm(); }
+    }, 30);
+  };
+  if (sent) {
+    return (
+      <p role="status" className="mt-1 shrink-0 rounded-lg border border-destructive/50 bg-destructive/15 px-2.5 py-1.5 text-center text-[10px] font-semibold text-destructive">
+        Pedido de apoio enviado à supervisão
+      </p>
+    );
+  }
+  return (
+    <div className="mt-1 shrink-0 border-t border-dashed border-border pt-2">
+      <button
+        type="button"
+        aria-label="Pedir apoio (segure para enviar)"
+        title="Segure por 1 segundo para pedir apoio à supervisão"
+        onPointerDown={start}
+        onPointerUp={stop}
+        onPointerLeave={stop}
+        onPointerCancel={stop}
+        onContextMenu={(e) => e.preventDefault()}
+        className="relative flex w-full select-none items-center justify-center gap-1.5 overflow-hidden rounded-lg border border-destructive/40 px-2 py-1.5 text-[10px] font-medium text-destructive/90 transition hover:bg-destructive/10"
+      >
+        <span aria-hidden className="absolute inset-y-0 left-0 bg-destructive/25" style={{ width: `${progress * 100}%` }} />
+        <LifeBuoy size={12} className="relative" />
+        <span className="relative">{progress > 0 ? "Continue segurando…" : "Segure para pedir apoio"}</span>
+      </button>
     </div>
   );
 }

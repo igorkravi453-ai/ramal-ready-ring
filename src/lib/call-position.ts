@@ -59,11 +59,12 @@ export function estimateCallWindowHeight(opts: {
     h += 8 + 56 + lines * 16;
   }
   if (opts.newDial) h += 8 + 40;
-  else if (opts.hasCalls) h += 8 + 90;
+  else if (opts.hasCalls) h += 8 + 96;
   else if (opts.hasResult) h += 8 + 104;
   else h += 8 + 48;
   if (opts.hasCalls && opts.hasResult && !opts.newDial) h += 8 + 54;
-  if (opts.sosSent) h += 8 + 30;
+  // Isolated "Segure para pedir apoio" row (replaced by the sent banner) below the call card.
+  if (opts.hasCalls && !opts.newDial && !opts.isSpyActive) h += 4 + 8 + 30;
   if (opts.isSpyActive && !opts.newDial) h += 8 + 36;
   if (opts.hasLastContact) h += 8 + 34;
   return Math.max(MIN_CALL_WINDOW_SIZE.height, Math.min(MAX_AUTO_CALL_HEIGHT, Math.round(h)));

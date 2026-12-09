@@ -90,3 +90,18 @@ describe("janela flutuante nativa — tamanho automático e preservação manual
     expect(readCallSize(NATIVE_CALL_SIZE_KEY)).toEqual({ width: 420, height: 310 });
   });
 });
+import { fireEvent } from "@testing-library/react";
+import { HoldToSos } from "@/components/call-window";
+
+describe("Pedir apoio isolado", () => {
+  it("um toque rápido não envia; segurar envia", async () => {
+    const onConfirm = vi.fn();
+    const { getByLabelText } = render(<HoldToSos sent={false} onConfirm={onConfirm} />);
+    const btn = getByLabelText("Pedir apoio (segure para enviar)");
+    fireEvent.pointerDown(btn); fireEvent.pointerUp(btn);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(onConfirm).not.toHaveBeenCalled();
+    fireEvent.pointerDown(btn);
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1), { timeout: 2000 });
+  });
+});
