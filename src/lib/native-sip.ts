@@ -62,7 +62,7 @@ export async function closeMonitor() {
 }
 
 /** Abre (ou traz para frente) a janela flutuante independente de controle de chamadas. */
-export async function openCallWindow(onTop = true, initialHeight?: number) {
+export async function openCallWindow(onTop = true) {
   if (!isNative()) return;
   const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   const existing = await WebviewWindow.getByLabel("call");
@@ -70,7 +70,7 @@ export async function openCallWindow(onTop = true, initialHeight?: number) {
   const saved = readCallPosition(NATIVE_CALL_POSITION_KEY);
   const savedSize = readCallSize(NATIVE_CALL_SIZE_KEY);
   const targetSize = clampCallSize(
-    savedSize ?? { width: DEFAULT_CALL_WINDOW_SIZE.width, height: initialHeight ?? DEFAULT_CALL_WINDOW_SIZE.height },
+    savedSize ?? DEFAULT_CALL_WINDOW_SIZE,
   );
   const win = new WebviewWindow("call", {
     url: "/?view=call",

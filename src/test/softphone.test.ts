@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { checkPin, parsePresence, settlePresence, pinChangeError, centralPinInputError, trafficLight, classifyDialKey, isEditableElement, DND_NOTIFY_GRACE_MS, EMERGENCY_CODE, PIN_MAX_ATTEMPTS, PIN_LOCKOUT_MS, isPinLocked, pinLockRemainingMs, recordPinFailure, resetPinGuard } from "@/lib/softphone";
+import { checkPin, parsePresence, settlePresence, pinChangeError, centralPinInputError, trafficLight, classifyDialKey, isEditableElement, DND_NOTIFY_GRACE_MS, EMERGENCY_CODE, PIN_MAX_ATTEMPTS, PIN_LOCKOUT_MS, INTERVAL_DURATION_MS, intervalStatus, formatIntervalStatus, formatDndReasonStatus, isIntervalDndReason, isPinLocked, pinLockRemainingMs, recordPinFailure, resetPinGuard } from "@/lib/softphone";
 import { formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, formatRelativeAge, freshCloud, resolveStationPresence, cloudFromRpc, cloudFromRealtime, mergeContactsWithCloud, orderContacts, moveStation, reorderStation, isPhysicalDndReason, findAwayOperators, buildShiftRanking, sanitizeDialPaste, callDurationAlert, matchCondoNotice, LONG_CALL_WARN_MS, LONG_CALL_CRIT_MS, HISTORY_LIMIT, CLOUD_TTL_MS, DND_OFF_CODE, type HistoryEntry, type CloudPresence } from "@/lib/softphone";
 import { parseInteraction, interactionSummary, QUICK_MESSAGES, QUICK_REACTIONS, INTERACTION_MAX_PAYLOAD } from "@/lib/interactions";
 import { isNoticeVisible, parseTeamNotice } from "@/lib/team-board";
@@ -29,6 +29,26 @@ describe("PIN change", () => {
   it("requires the new PIN twice", () => expect(pinChangeError("1234", "1234", "5678", "5679")).toBe("Os novos PINs não coincidem"));
   it("accepts current PIN and matching confirmation", () => expect(pinChangeError("1234", "1234", "5678", "5678")).toBeNull());
   it("leaves the PIN unchanged when all fields are empty", () => expect(pinChangeError("1234", "", "", "")).toBeNull());
+});
+
+describe("DND Intervalo", () => {
+  const start = 100_000;
+  it("é um motivo no posto e não conta como saída física da sala", () => {
+    expect(isIntervalDndReason("Intervalo")).toBe(true);
+    expect(isPhysicalDndReason("Intervalo")).toBe(false);
+  });
+  it("inicia com 1 hora e mostra os 42 minutos restantes após 18 minutos", () => {
+    expect(INTERVAL_DURATION_MS).toBe(3_600_000);
+    expect(intervalStatus(start, start).remainingMs).toBe(3_600_000);
+    expect(formatIntervalStatus(start, start + 18 * 60_000)).toBe("Restam 42:00");
+    expect(formatDndReasonStatus("Intervalo", start, start + 18 * 60_000)).toBe("Intervalo · Restam 42:00");
+  });
+  it("não encerra o DND e mostra o excesso após 1 hora", () => {
+    const status = intervalStatus(start, start + 65 * 60_000);
+    expect(status.exceeded).toBe(true);
+    expect(status.exceededMs).toBe(5 * 60_000);
+    expect(formatIntervalStatus(start, start + 65 * 60_000)).toBe("Excedido +05:00");
+  });
 });
 
 describe("traffic light", () => {

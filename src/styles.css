@@ -71,6 +71,8 @@
   --color-away-foreground: var(--away-foreground);
   --color-desk: var(--desk);
   --color-desk-foreground: var(--desk-foreground);
+  --color-interval: var(--interval);
+  --color-interval-foreground: var(--interval-foreground);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-primary: var(--sidebar-primary);
@@ -106,6 +108,8 @@
   --away-foreground: oklch(0.16 0.015 250);
   --desk: oklch(0.68 0.15 245);
   --desk-foreground: oklch(0.98 0 0);
+  --interval: oklch(0.72 0.17 305);
+  --interval-foreground: oklch(0.16 0.015 250);
   --border: oklch(0.3 0.018 250);
   --input: oklch(0.3 0.018 250);
   --ring: oklch(0.78 0.14 190);
@@ -146,6 +150,8 @@
   --away-foreground: oklch(0.16 0.015 250);
   --desk: oklch(0.68 0.15 245);
   --desk-foreground: oklch(0.98 0 0);
+  --interval: oklch(0.72 0.17 305);
+  --interval-foreground: oklch(0.16 0.015 250);
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.551 0.027 264.364);

@@ -4,10 +4,10 @@ export type ScreenBounds = CallPosition & { width: number; height: number };
 export type WindowRect = ScreenBounds;
 export const WEB_CALL_POSITION_KEY = "webCallPosition";
 export const NATIVE_CALL_POSITION_KEY = "nativeCallPosition";
-export const NATIVE_CALL_SIZE_KEY = "nativeCallSize";
-export const DEFAULT_CALL_WINDOW_SIZE: CallSize = { width: 360, height: 220 };
+export const NATIVE_CALL_SIZE_KEY = "nativeCallSizeV2";
+/** Tamanho estável do modelo aprovado; só muda quando o operador redimensiona manualmente. */
+export const DEFAULT_CALL_WINDOW_SIZE: CallSize = { width: 300, height: 180 };
 export const MIN_CALL_WINDOW_SIZE: CallSize = { width: 300, height: 180 };
-export const MAX_AUTO_CALL_HEIGHT = 480;
 
 export function parseCallPosition(raw: string | null): CallPosition | null {
   try {
@@ -38,36 +38,6 @@ export function clampCallSize(size: CallSize, maxBounds?: { width: number; heigh
     width: Math.max(MIN_CALL_WINDOW_SIZE.width, Math.min(Math.round(size.width), maxW)),
     height: Math.max(MIN_CALL_WINDOW_SIZE.height, Math.min(Math.round(size.height), maxH)),
   };
-}
-
-export function estimateCallWindowHeight(opts: {
-  hasCalls: boolean;
-  hasResult: boolean;
-  hasCondoNotice: boolean;
-  condoNoticeLength?: number;
-  hasLastContact: boolean;
-  isSpyActive: boolean;
-  newDial?: boolean;
-  sosSent?: boolean;
-  showTransfer?: boolean;
-}): number {
-  if (opts.showTransfer) return 360;
-  // TitleBar (33) + body padding (20) + lines bar (36/44) + safety buffer (10)
-  let h = 33 + 20 + (opts.hasCalls ? 44 : 34) + 10;
-  if (opts.hasCondoNotice) {
-    const lines = Math.max(1, Math.min(6, Math.ceil((opts.condoNoticeLength || 30) / 38)));
-    h += 8 + 56 + lines * 16;
-  }
-  if (opts.newDial) h += 8 + 40;
-  else if (opts.hasCalls) h += 8 + 96;
-  else if (opts.hasResult) h += 8 + 104;
-  else h += 8 + 48;
-  if (opts.hasCalls && opts.hasResult && !opts.newDial) h += 8 + 54;
-  // Isolated "Segure para pedir apoio" row (replaced by the sent banner) below the call card.
-  if (opts.hasCalls && !opts.newDial && !opts.isSpyActive) h += 4 + 8 + 30;
-  if (opts.isSpyActive && !opts.newDial) h += 8 + 36;
-  if (opts.hasLastContact) h += 8 + 34;
-  return Math.max(MIN_CALL_WINDOW_SIZE.height, Math.min(MAX_AUTO_CALL_HEIGHT, Math.round(h)));
 }
 
 export function clampCallPosition(position: CallPosition, bounds: ScreenBounds, size: { width: number; height: number }): CallPosition {

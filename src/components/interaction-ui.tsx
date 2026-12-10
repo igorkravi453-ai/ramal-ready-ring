@@ -9,7 +9,7 @@ import {
   type InteractionKind,
   type OperatorInteraction,
 } from "@/lib/interactions";
-import { formatDuration, type AuditContact, type Presence } from "@/lib/softphone";
+import { formatDndReasonStatus, formatDuration, isIntervalDndReason, type AuditContact, type Presence } from "@/lib/softphone";
 
 /** Banner compacto no topo do Softphone do operador para avisos/cutucadas/reações da supervisão. */
 export function OperatorAlertBanner({
@@ -140,7 +140,7 @@ export function InteractionModal({
             </h2>
             <p className="text-[11px] text-muted-foreground">
               {presence === "dnd"
-                ? `Em DND${dndReason ? ` · ${dndReason}` : ""}${since ? ` há ${formatDuration(now - since)}` : ""}`
+                ? `Em DND${dndReason ? ` · ${formatDndReasonStatus(dndReason, since, now)}` : ""}${since && !isIntervalDndReason(dndReason || "") ? ` há ${formatDuration(now - since)}` : ""}`
                 : presence === "busy"
                   ? `Em ligação${since ? ` há ${formatDuration(now - since)}` : ""}`
                   : presence === "idle"

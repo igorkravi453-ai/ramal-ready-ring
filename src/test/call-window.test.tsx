@@ -59,22 +59,17 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("janela flutuante nativa — tamanho automático e preservação manual", () => {
-  it("ajusta a altura automaticamente quando aparece Ligar de novo sem tamanho manual salvo", async () => {
+describe("janela flutuante nativa — tamanho estável e preservação manual", () => {
+  it("não muda de tamanho quando aparece Ligar de novo ou outro conteúdo", async () => {
     render(<CallWindowView />);
     await waitFor(() => expect(nativeMock.handlers.has("call-state")).toBe(true));
 
     act(() => nativeMock.handlers.get("call-state")?.({ payload: baseState }));
-    await waitFor(() => expect(nativeMock.win.setSize).toHaveBeenCalled());
-    const firstCall = nativeMock.win.setSize.mock.calls.at(-1)?.[0] as { width: number; height: number };
-
     act(() => nativeMock.handlers.get("call-state")?.({
       payload: { ...baseState, result: { peer: "180402", label: "Chamada não atendida", failed: true } },
     }));
-    await waitFor(() => expect(nativeMock.win.setSize.mock.calls.length).toBeGreaterThanOrEqual(2));
-    const expandedCall = nativeMock.win.setSize.mock.calls.at(-1)?.[0] as { width: number; height: number };
-    expect(expandedCall.width).toBe(firstCall.width);
-    expect(expandedCall.height).toBeGreaterThan(firstCall.height);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(nativeMock.win.setSize).not.toHaveBeenCalled();
   });
 
   it("respeita o tamanho salvo manualmente e não sobrescreve quando mudam os cartões", async () => {

@@ -3,7 +3,7 @@ import {
   clampCallPosition,
   clampCallSize,
   computeAttachedPanelRect,
-  estimateCallWindowHeight,
+  DEFAULT_CALL_WINDOW_SIZE,
   NATIVE_CALL_SIZE_KEY,
   parseCallPosition,
   parseCallSize,
@@ -35,12 +35,8 @@ describe("posição da janela de chamadas", () => {
     expect(parseCallSize('{"width":100,"height":100}')).toBeNull();
     expect(clampCallSize({ width: 900, height: 900 }, { width: 600, height: 500 })).toEqual({ width: 600, height: 500 });
   });
-  it("calcula altura automática maior quando aparecem Ligar de novo, mural ou último contato", () => {
-    const base = estimateCallWindowHeight({ hasCalls: true, hasResult: false, hasCondoNotice: false, hasLastContact: false, isSpyActive: false });
-    const withResult = estimateCallWindowHeight({ hasCalls: true, hasResult: true, hasCondoNotice: false, hasLastContact: false, isSpyActive: false });
-    const withNotice = estimateCallWindowHeight({ hasCalls: true, hasResult: false, hasCondoNotice: true, condoNoticeLength: 60, hasLastContact: true, isSpyActive: false });
-    expect(withResult).toBeGreaterThan(base);
-    expect(withNotice).toBeGreaterThan(withResult);
+  it("usa o tamanho estável aprovado de 300 × 180 sem depender do conteúdo", () => {
+    expect(DEFAULT_CALL_WINDOW_SIZE).toEqual({ width: 300, height: 180 });
   });
 });
 

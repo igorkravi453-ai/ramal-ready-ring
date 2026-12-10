@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2, X, Minus, Square, MessageSquare, MessageSquareOff, Megaphone, ArrowUpDown, Pencil, KeyRound, AlertTriangle, Check, Headphones, GripVertical, LifeBuoy, SkipForward } from "lucide-react";
-import { callDurationAlert, formatDuration, freshCloud, isEditableElement, isPhysicalDndReason, mergeContactsWithCloud, orderContacts, reorderStation, resolveStationPresence, spyListenCode, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
+import { callDurationAlert, formatDndReasonStatus, formatDuration, freshCloud, intervalStatus, isEditableElement, isIntervalDndReason, isPhysicalDndReason, mergeContactsWithCloud, orderContacts, reorderStation, resolveStationPresence, spyListenCode, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
 import { useCloudPresenceMonitor } from "@/lib/cloud-presence";
 import { useSupervisorAlerts } from "@/lib/cloud-extras";
 import { useSupervisorInteractions } from "@/lib/interactions";
@@ -157,19 +157,21 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
     const displayName = (stationAliases[c.ext] || c.name || c.ext).trim();
     const dndReason = dndReasons[c.ext] || "";
     const awayDnd = st === "dnd" && isPhysicalDndReason(dndReason);
+    const intervalDnd = st === "dnd" && isIntervalDndReason(dndReason);
     const since = presSince[c.ext];
+    const intervalExceeded = intervalDnd && !!since && intervalStatus(since, now).exceeded;
     const longCall = st === "busy" && since ? callDurationAlert(now - since) : "normal";
     const tone = st === "idle"
       ? "text-success"
       : st === "dnd"
-        ? (awayDnd ? "text-away" : "text-desk")
+        ? (awayDnd ? "text-away" : intervalDnd ? "text-interval" : "text-desk")
         : st === "busy"
           ? (longCall === "critical" ? "text-destructive font-semibold" : longCall === "warn" ? "text-warning font-semibold" : "text-primary")
           : st === "ringing"
             ? "text-warning"
             : "text-muted-foreground";
     const statusDot = st === "dnd"
-      ? (awayDnd ? "bg-away" : "bg-desk")
+      ? (awayDnd ? "bg-away" : intervalDnd ? "bg-interval" : "bg-desk")
       : st === "busy" && longCall === "critical"
         ? "bg-destructive animate-pulse"
         : st === "busy" && longCall === "warn"
@@ -178,7 +180,7 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
     const callCount = activeCalls[c.ext] || 0;
     const answered = callsAnswered[c.ext] || 0;
     const statusLine = st === "dnd"
-      ? `DND${dndReason ? ` · ${dndReason}` : ""}${callCount > 0 ? " · Em ligação" : ""}${since ? ` há ${formatDuration(now - since)}` : ""}`
+      ? `DND${dndReason ? ` · ${formatDndReasonStatus(dndReason, since, now)}` : ""}${callCount > 0 ? " · Em ligação" : ""}${!intervalDnd && since ? ` há ${formatDuration(now - since)}` : ""}`
       : st === "busy"
         ? `Em ligação${callCount > 1 ? ` (${callCount})` : ""}${since ? ` · ${formatDuration(now - since)}` : ""}`
         : c.blf ? PRES[st].label : "Sem presença";
@@ -191,7 +193,9 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
       : st === "dnd"
       ? (awayDnd
           ? (since && now - since > 15 * 60_000 ? "border-away bg-away/20 animate-pulse" : "border-away/80 bg-away/15")
-          : "border-desk/80 bg-desk/10")
+          : intervalDnd
+            ? (intervalExceeded ? "border-interval bg-interval/25 animate-pulse" : "border-interval/80 bg-interval/15")
+            : "border-desk/80 bg-desk/10")
       : st === "busy"
         ? (longCall === "critical"
             ? "border-destructive bg-destructive/15 animate-pulse"

@@ -1,12 +1,11 @@
 import { Button } from "@/components/ui/button";
 import { AttachedDrawer, AttachedDrawerView } from "@/components/attached-drawer";
-import { estimateCallWindowHeight } from "@/lib/call-position";
 import { makeCallResult, shouldRecordEndedCallResult, shouldSendDialerDtmf, type CallResult } from "@/lib/call-result";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { Phone, PhoneOff, PhoneForwarded, LifeBuoy, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, ShieldCheck, PanelRightClose, PanelRightOpen, LogOut, Power, Plus, Pause, Play, Siren, Bell, Pin, History as HistoryIcon, ArrowDownLeft, ArrowUpRight, Search, X, KeyRound, ExternalLink, PictureInPicture2, Users, AlertTriangle } from "lucide-react";
 import { z } from "zod";
-import { APP_VERSION, parsePresence, settlePresence, DND_ON_CODE, DND_OFF_CODE, DND_REASONS, EMERGENCY_CODE, SPY_LISTEN_CODE, classifyRingKind, formatSipFailure, formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, freshCloud, resolveStationPresence, mergeContactsWithCloud, classifyDialKey, isEditableElement, isPhysicalDndReason, findAwayOperators, buildShiftRanking, sanitizeDialPaste, matchCondoNotice, HISTORY_LIMIT, PIN_MAX_ATTEMPTS, isPinLocked, pinLockRemainingMs, recordPinFailure, resetPinGuard, type HistoryEntry, type PinGuardState, type Presence, type SipFailureInfo } from "@/lib/softphone";
+import { APP_VERSION, parsePresence, settlePresence, DND_ON_CODE, DND_OFF_CODE, DND_REASONS, EMERGENCY_CODE, SPY_LISTEN_CODE, classifyRingKind, formatSipFailure, formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, freshCloud, resolveStationPresence, mergeContactsWithCloud, classifyDialKey, isEditableElement, isPhysicalDndReason, isIntervalDndReason, intervalStatus, formatDndReasonStatus, findAwayOperators, buildShiftRanking, sanitizeDialPaste, matchCondoNotice, HISTORY_LIMIT, PIN_MAX_ATTEMPTS, isPinLocked, pinLockRemainingMs, recordPinFailure, resetPinGuard, type HistoryEntry, type PinGuardState, type Presence, type SipFailureInfo } from "@/lib/softphone";
 import { publishOperatorPresence, useCloudPresenceMonitor, useCloudPresencePublisher } from "@/lib/cloud-presence";
 import { verifyCentralPin, reportAaDisabled, reportSosCall, recordLastContact, useLastContact } from "@/lib/cloud-extras";
 import { acknowledgeInteraction, useOperatorInteractions, type OperatorInteraction } from "@/lib/interactions";
@@ -14,7 +13,7 @@ import { useTeamNotices, useTeamSettings } from "@/lib/team-board";
 import { keyTone, incomingAlert, busyAlert, nudgeAlert, messageAlert, reactionAlert } from "@/lib/sounds";
 import { isNative, nInvoke, nListen, nEmit, setOnTop, flashWindow, openMonitor, closeMonitor, openCallWindow, closeCallWindow } from "@/lib/native-sip";
 import { Modal, TitleBar, OpsPanel, ContactModal, MonitorView, presenceCounts, DEFAULT_SEMAFORO, type Contact, type Semaforo, type MonitorState } from "@/components/softphone-ui";
-import { CallWindowView, LastContactStrip, WebFloatingCall, CALL_LABEL, type CallStatus, type CallWindowAction, type CallWindowState, type UiCall } from "@/components/call-window";
+import { CallResultCard, CallWindowView, LastContactStrip, WebFloatingCall, CALL_LABEL, type CallStatus, type CallWindowAction, type CallWindowState, type UiCall } from "@/components/call-window";
 import { CentralPinModal } from "@/components/pin-modal";
 import { OperatorAlertBanner } from "@/components/interaction-ui";
 import { MuralDrawerPanel, MuralTab, OperatorPanelModal, RankingDrawerPanel, RankingTab } from "@/components/operator-panel";
@@ -523,15 +522,7 @@ function Softphone() {
   useEffect(() => {
     if (!native) return;
     if (!singleCallMode && (calls.length > 0 || callResult !== null)) {
-      const estHeight = estimateCallWindowHeight({
-        hasCalls: calls.length > 0,
-        hasResult: callResult !== null,
-        hasCondoNotice: !!activeCondoNotice && dismissedNoticeKey !== condoNoticeKey,
-        ...(activeCondoNotice ? { condoNoticeLength: activeCondoNotice.message.length } : {}),
-        hasLastContact: !!lastContact,
-        isSpyActive: spyActive,
-      });
-      void openCallWindow(true, estHeight);
+      void openCallWindow(true);
     }
     else void closeCallWindow();
   }, [native, singleCallMode, calls.length, callResult]);
@@ -938,6 +929,8 @@ function Softphone() {
   const pinLockMs = pinLockRemainingMs(pinGuard, now);
   const awayOthers = findAwayOperators(cloudMonitor.items, now, ownExt);
   const ownPhysicalDnd = dnd && isPhysicalDndReason(dndReason);
+  const ownIntervalDnd = dnd && isIntervalDndReason(dndReason);
+  const ownIntervalExceeded = ownIntervalDnd && !!dndSince && intervalStatus(dndSince, now).exceeded;
   const isSelectedSpy = !!selected && historyNumber(selected.peer) === SPY_LISTEN_CODE;
   const hasCondoAlert = !!activeCondoNotice && dismissedNoticeKey !== condoNoticeKey;
   const muralAutoOpen = hasCondoAlert && singleCallMode;
@@ -996,7 +989,7 @@ function Softphone() {
                   {ownExt && operatorDisplayName && operatorDisplayName !== ownExt && <span className="ml-1 text-[10px] font-normal text-muted-foreground">({ownExt})</span>}
                 </p>
                 <p className="flex items-center gap-1.5 truncate text-[10px] text-muted-foreground">
-                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dnd ? (ownPhysicalDnd ? "bg-away" : "bg-desk") : dot}`} />
+                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dnd ? (ownPhysicalDnd ? "bg-away" : ownIntervalDnd ? "bg-interval" : "bg-desk") : dot}`} />
                   <span className="truncate">{dnd ? "Não perturbe" : statusTxt}{cfg.domain && ` · ${cfg.domain}`}</span>
                 </p>
               </div>
@@ -1043,9 +1036,9 @@ function Softphone() {
 
             {dnd ? (
               <div className="mt-1.5 grid shrink-0 grid-cols-[1fr_auto] gap-1.5">
-                <div role="alert" className={`flex min-w-0 items-center justify-between gap-1.5 rounded-lg border px-2 py-1 ${ownPhysicalDnd ? "border-away/70 bg-away/15 text-away" : "border-desk/70 bg-desk/15 text-desk"}`}>
-                  <span className="flex min-w-0 items-center gap-1 text-[10px] font-semibold"><span className="truncate">{dndReason || "DND"}</span><span className="shrink-0 font-display tabular-nums">· {dndSince ? formatDuration(now - dndSince) : "--:--"}</span></span>
-                  <button onClick={toggleDnd} disabled={dndBusy} className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold disabled:opacity-40 ${ownPhysicalDnd ? "bg-away text-away-foreground" : "bg-desk text-desk-foreground"}`}>{dndBusy ? "…" : "Sair"}</button>
+                <div role="alert" className={`flex min-w-0 items-center justify-between gap-1.5 rounded-lg border px-2 py-1 ${ownPhysicalDnd ? "border-away/70 bg-away/15 text-away" : ownIntervalDnd ? "border-interval/70 bg-interval/15 text-interval" : "border-desk/70 bg-desk/15 text-desk"} ${ownIntervalExceeded ? "animate-pulse" : ""}`}>
+                  <span className="flex min-w-0 items-center gap-1 text-[10px] font-semibold"><span className="truncate">{dndReason ? formatDndReasonStatus(dndReason, dndSince, now) : "DND"}</span>{!ownIntervalDnd && <span className="shrink-0 font-display tabular-nums">· {dndSince ? formatDuration(now - dndSince) : "--:--"}</span>}</span>
+                  <button onClick={toggleDnd} disabled={dndBusy} className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold disabled:opacity-40 ${ownPhysicalDnd ? "bg-away text-away-foreground" : ownIntervalDnd ? "bg-interval text-interval-foreground" : "bg-desk text-desk-foreground"}`}>{dndBusy ? "…" : "Sair"}</button>
                 </div>
                 <button onClick={toggleAuto} title="Atendimento automático" className={`flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition ${autoAnswer ? "border-primary/40 bg-primary/15 text-primary" : "border-border text-muted-foreground hover:bg-secondary"}`}>
                   <Zap size={11} />AA {autoAnswer ? "ON" : "OFF"}
@@ -1135,11 +1128,7 @@ function Softphone() {
                 placeholder={selected || dialing ? "Discar apto / ramal · Enter liga" : "Digite o número"} aria-label={selected || dialing ? "Número da nova linha" : "Número"}
                 className="h-7 w-full bg-transparent text-center font-display text-base tracking-wider text-foreground outline-none placeholder:text-[11px] placeholder:text-muted-foreground" />
               {callResult && singleCallMode && (
-                <div role="status" className="mt-0.5 flex w-full items-center justify-between gap-1 rounded-lg border border-warning/45 bg-secondary p-1.5 text-[10px]">
-                  <span className="min-w-0 flex-1 truncate" title={`${callResult.peer}: ${callResult.label}`}><b>{callResult.peer}</b> · {callResult.label}</span>
-                  <Button size="sm" disabled={reg !== "registered" || calls.length >= 4} onClick={() => void call(callResult.peer)} aria-label="Tentar novamente" className="h-6 bg-success px-2 text-[10px] text-success-foreground hover:bg-success/90"><Phone size={11} /> Ligar</Button>
-                  <Button size="icon" variant="ghost" className="h-6 w-6" onClick={() => setCallResult(null)} aria-label="Fechar resultado da chamada"><X size={12} /></Button>
-                </div>
+                <CallResultCard result={callResult} enabled={reg === "registered" && calls.length < 4} onDial={(peer) => void call(peer)} onDismiss={() => setCallResult(null)} />
               )}
               {callFailure && (
                 <div role="alert" className="phone-fail-bar mt-0.5 flex w-full shrink-0 items-center justify-between gap-1.5 rounded-lg border border-destructive/60 bg-destructive/15 px-2 py-0.5 text-[10px] text-destructive">
@@ -1440,6 +1429,7 @@ function Softphone() {
             <div className="grid grid-cols-2 gap-2">
               {DND_REASONS.map((r) => {
                 const physical = isPhysicalDndReason(r);
+                const interval = isIntervalDndReason(r);
                 return (
                   <button
                     key={r}
@@ -1450,11 +1440,13 @@ function Softphone() {
                     className={`flex flex-col items-center justify-center rounded-xl border px-2 py-2.5 text-xs font-medium transition ${
                       physical
                         ? "border-away/50 bg-away/15 text-away hover:bg-away/25"
-                        : "border-desk/50 bg-desk/15 text-desk hover:bg-desk/25"
+                        : interval
+                          ? "border-interval/60 bg-interval/15 text-interval hover:bg-interval/25"
+                          : "border-desk/50 bg-desk/15 text-desk hover:bg-desk/25"
                     }`}
                   >
                     <span>{r}</span>
-                    <span className="mt-0.5 text-[9px] opacity-80">{physical ? "Fora da sala" : "No posto"}</span>
+                    <span className="mt-0.5 text-[9px] opacity-80">{physical ? "Fora da sala" : interval ? "No posto · 1 hora" : "No posto"}</span>
                   </button>
                 );
               })}

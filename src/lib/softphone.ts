@@ -55,12 +55,36 @@ export function formatSipFailure(rawCode?: number | string | null, rawPhrase?: s
   return { code, label: phrase ? `Chamada recusada (${code} ${phrase})` : `Chamada recusada (SIP ${code})` };
 }
 
-export const DND_REASONS = ["Atendimento", "Água", "Alimentação", "Banheiro", "Descanso"] as const;
+export const INTERVAL_DND_REASON = "Intervalo";
+export const INTERVAL_DURATION_MS = 60 * 60_000;
+export const DND_REASONS = ["Atendimento", "Água", "Alimentação", "Banheiro", "Descanso", INTERVAL_DND_REASON] as const;
 /** Saídas físicas da sala contam para a regra de 1 operador fora por vez (destaque laranja). */
 export const PHYSICAL_DND_REASONS = ["Banheiro", "Água", "Alimentação"] as const;
 export function isPhysicalDndReason(reason: string): boolean {
   const clean = reason.trim().toLowerCase();
   return PHYSICAL_DND_REASONS.some((r) => r.toLowerCase() === clean);
+}
+export function isIntervalDndReason(reason: string): boolean {
+  return reason.trim().toLowerCase() === INTERVAL_DND_REASON.toLowerCase();
+}
+/** O intervalo não termina sozinho: após 1 hora, passa a mostrar quanto tempo foi excedido. */
+export function intervalStatus(since: number, now: number) {
+  const elapsed = Math.max(0, now - since);
+  const exceeded = elapsed > INTERVAL_DURATION_MS;
+  return {
+    elapsed,
+    exceeded,
+    remainingMs: Math.max(0, INTERVAL_DURATION_MS - elapsed),
+    exceededMs: Math.max(0, elapsed - INTERVAL_DURATION_MS),
+  };
+}
+export function formatIntervalStatus(since: number, now: number): string {
+  const status = intervalStatus(since, now);
+  return status.exceeded ? `Excedido +${formatDuration(status.exceededMs)}` : `Restam ${formatDuration(status.remainingMs)}`;
+}
+export function formatDndReasonStatus(reason: string, since: number | undefined | null, now: number): string {
+  if (isIntervalDndReason(reason)) return since ? `${INTERVAL_DND_REASON} · ${formatIntervalStatus(since, now)}` : INTERVAL_DND_REASON;
+  return reason;
 }
 /** Limites de alerta visual para ligações longas no painel da gerência. */
 export const LONG_CALL_WARN_MS = 5 * 60_000;
@@ -248,7 +272,7 @@ export function formatRelativeAge(ageMs: number): string {
 }
 
 /** Auditoria ao vivo via Lovable Cloud (HTTPS / Realtime). */
-export const APP_VERSION = "0.8.5";
+export const APP_VERSION = "0.8.6";
 export const CLOUD_HEARTBEAT_MS = 20_000;
 export const CLOUD_TTL_MS = 50_000;
 const PRESENCE_STATES: readonly Presence[] = ["unknown", "offline", "idle", "ringing", "busy", "dnd"];
