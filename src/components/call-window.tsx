@@ -246,12 +246,6 @@ function FloatingCallBody({ state, now, onAction }: {
           <div className="flex h-full items-center justify-center rounded-xl border border-border/60 bg-secondary/25 text-[10px] text-muted-foreground">Nenhuma chamada ativa</div>
         )}
 
-        {selected && state.result && !newDial && (
-          <div className="absolute inset-0 z-10">
-            <CallResultCard compact result={state.result} enabled={state.registered && state.calls.length < 4} onDial={(peer) => onAction({ type: "dial", target: peer })} onDismiss={() => onAction({ type: "dismissResult" })} />
-          </div>
-        )}
-
         {showLastContact && state.lastContact && !showNotice && (
           <div className="absolute inset-0 z-20 flex items-center rounded-xl border border-primary/35 bg-card px-1.5">
             <div className="min-w-0 flex-1">

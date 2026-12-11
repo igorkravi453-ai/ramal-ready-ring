@@ -12,10 +12,26 @@ pub struct MediaCtl {
     pub speaker: AtomicU32,
     pub mic: AtomicU32,
     pub muted: AtomicBool,
+    speaker_level: AtomicU32,
+    mic_level: AtomicU32,
 }
 impl MediaCtl {
     pub fn new() -> Self {
-        Self { speaker: AtomicU32::new(80), mic: AtomicU32::new(100), muted: AtomicBool::new(false) }
+        Self {
+            speaker: AtomicU32::new(80),
+            mic: AtomicU32::new(100),
+            muted: AtomicBool::new(false),
+            speaker_level: AtomicU32::new(0),
+            mic_level: AtomicU32::new(0),
+        }
+    }
+
+    /// Níveis RMS de 0.0 a 1.0 para os medidores do painel principal.
+    pub fn levels(&self) -> (f32, f32) {
+        (
+            self.speaker_level.load(Ordering::Relaxed) as f32 / 1000.0,
+            self.mic_level.load(Ordering::Relaxed) as f32 / 1000.0,
+        )
     }
 }
 
@@ -26,6 +42,7 @@ pub struct Media {
     remote: Arc<Mutex<SocketAddr>>,
     cap: Buf,
     play: Buf,
+    ctl: Arc<MediaCtl>,
 }
 
 type Buf = Arc<Mutex<VecDeque<f32>>>;
@@ -83,6 +100,7 @@ impl Media {
                         }
                         ts = ts.wrapping_add(160 * 8);
                         cap.lock().unwrap().clear();
+                        update_level(&ctl.mic_level, 0);
                         next = Instant::now();
                         continue;
                     }
@@ -93,6 +111,7 @@ impl Media {
                         if c.len() >= need { c.drain(..need).collect() } else { vec![0.0; need] }
                     };
                     let gain = if paused.load(Ordering::Relaxed) || ctl.muted.load(Ordering::Relaxed) { 0.0 } else { ctl.mic.load(Ordering::Relaxed) as f32 / 100.0 };
+                    update_level(&ctl.mic_level, samples_level(&chunk, gain));
                     let pcm = resample(&chunk, 160);
                     let mut p = rtp_header(pt, seq, ts, ssrc, false);
                     for s in pcm {
@@ -114,10 +133,13 @@ impl Media {
             thread::spawn(move || {
                 let mut buf = [0u8; 2048];
                 while !stop.load(Ordering::Relaxed) {
-                    let Ok((n, src)) = sock.recv_from(&mut buf) else { continue };
+                    let (n, src) = match sock.recv_from(&mut buf) {
+                        Ok(received) => received,
+                        Err(_) => { update_level(&ctl.speaker_level, 0); continue; }
+                    };
                     if n < 12 || buf[0] >> 6 != 2 { continue; }
                     // Continua drenando os pacotes em espera, sem acumular áudio antigo.
-                    if paused.load(Ordering::Relaxed) { continue; }
+                    if paused.load(Ordering::Relaxed) { update_level(&ctl.speaker_level, 0); continue; }
                     // RTP simétrico: acompanha a porta ativa do Issabel mesmo após hold/unhold ou re-INVITE.
                     if !src.ip().is_unspecified() && src.port() != 0 {
                         let mut rem = remote.lock().unwrap();
@@ -135,6 +157,7 @@ impl Media {
                         let v = if rpt == 8 { alaw_dec(b) } else { ulaw_dec(b) };
                         v as f32 / 32768.0 * gain
                     }).collect();
+                    update_level(&ctl.speaker_level, samples_level(&pcm, 1.0));
                     let rate = out_rate.load(Ordering::Relaxed) as usize;
                     let out = resample(&pcm, pcm.len() * rate / 8000);
                     let mut p = play.lock().unwrap();
@@ -145,7 +168,7 @@ impl Media {
             });
         }
 
-        Media { stop, paused, dtmf, remote, cap, play }
+        Media { stop, paused, dtmf, remote, cap, play, ctl }
     }
 
     /// Pausa/retoma sem fechar os dispositivos de áudio nem trocar a porta RTP.
@@ -172,6 +195,8 @@ impl Media {
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.ctl.speaker_level.store(0, Ordering::Relaxed);
+        self.ctl.mic_level.store(0, Ordering::Relaxed);
     }
 }
 
@@ -187,6 +212,23 @@ fn rtp_header(pt: u8, seq: u16, ts: u32, ssrc: u32, marker: bool) -> Vec<u8> {
     p.extend_from_slice(&ts.to_be_bytes());
     p.extend_from_slice(&ssrc.to_be_bytes());
     p
+}
+
+/// RMS com o mesmo ganho enviado/reproduzido; não altera o áudio da chamada.
+fn samples_level(samples: &[f32], gain: f32) -> u32 {
+    if samples.is_empty() || gain <= 0.0 { return 0; }
+    let rms = (samples.iter().map(|sample| sample * sample).sum::<f32>() / samples.len() as f32).sqrt();
+    (rms * gain * 2500.0).clamp(0.0, 1000.0).round() as u32
+}
+
+fn update_level(level: &AtomicU32, target: u32) {
+    let previous = level.load(Ordering::Relaxed);
+    let next = if target > previous {
+        (previous + target * 4) / 5
+    } else {
+        (previous * 4 + target) / 5
+    };
+    level.store(next, Ordering::Relaxed);
 }
 
 fn resample(input: &[f32], out_len: usize) -> Vec<f32> {
@@ -302,6 +344,18 @@ pub fn alaw_dec(a: u8) -> i16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn audio_meter_tracks_voice_and_decays_without_clipping() {
+        assert_eq!(samples_level(&[0.0; 160], 1.0), 0);
+        assert_eq!(samples_level(&[0.2; 160], 1.0), 500);
+        assert_eq!(samples_level(&[1.0; 160], 2.0), 1000);
+        let level = AtomicU32::new(0);
+        update_level(&level, 500);
+        assert_eq!(level.load(Ordering::Relaxed), 400);
+        update_level(&level, 0);
+        assert_eq!(level.load(Ordering::Relaxed), 320);
+    }
+
     #[test]
     fn g711_roundtrip() {
         for v in [-30000i16, -1000, -10, 0, 10, 1000, 30000] {

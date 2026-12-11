@@ -75,8 +75,7 @@ describe("organizador por pointer events e aviso do mural na janela flutuante", 
     expect(onAction).toHaveBeenCalledWith({ type: "dismissNotice", key: "c1:n1" });
   });
 
-  it("mantém o botão Ligar de novo da segunda linha mesmo com a primeira linha em espera", () => {
-    const onAction = vi.fn();
+  it("não deixa o retorno anterior encobrir uma linha em espera", () => {
     const state: CallWindowState = {
       calls: [{ id: "c1", peer: "180000", state: "held", startedAt: Date.now() - 12000 }],
       selectedId: "c1",
@@ -88,13 +87,27 @@ describe("organizador por pointer events e aviso do mural na janela flutuante", 
       onTop: true,
     };
 
-    render(<WebFloatingCall state={state} now={Date.now()} onAction={onAction} onDock={() => {}} />);
-    expect(screen.getByRole("status")).toHaveTextContent("180402");
-    expect(screen.getByRole("status")).toHaveTextContent("Chamada não atendida");
+    render(<WebFloatingCall state={state} now={Date.now()} onAction={vi.fn()} onDock={() => {}} />);
+    expect(screen.queryByRole("button", { name: "Tentar novamente" })).not.toBeInTheDocument();
+    expect(screen.getByText("180000")).toBeVisible();
+  });
 
+  it("mostra o retorno somente quando não existe nenhuma chamada", () => {
+    const onAction = vi.fn();
+    const state: CallWindowState = {
+      calls: [],
+      selectedId: null,
+      result: { peer: "180402", label: "Chamada não atendida", failed: true },
+      muted: false,
+      registered: true,
+      ownExt: "2003",
+      lastContact: null,
+      onTop: true,
+    };
+
+    render(<WebFloatingCall state={state} now={Date.now()} onAction={onAction} onDock={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "Tentar novamente" }));
     expect(onAction).toHaveBeenCalledWith({ type: "dial", target: "180402" });
-
     fireEvent.click(screen.getByRole("button", { name: "Fechar resultado da chamada" }));
     expect(onAction).toHaveBeenCalledWith({ type: "dismissResult" });
   });

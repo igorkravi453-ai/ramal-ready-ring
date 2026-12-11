@@ -1,5 +1,7 @@
 import { Button } from "@/components/ui/button";
+import { AudioLevelControl } from "@/components/audio-level-control";
 import { AttachedDrawer, AttachedDrawerView } from "@/components/attached-drawer";
+import { audioLevelFromBytes, smoothAudioLevel, type AudioLevels } from "@/lib/audio-level";
 import { makeCallResult, shouldRecordEndedCallResult, shouldSendDialerDtmf, type CallResult } from "@/lib/call-result";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
@@ -73,6 +75,7 @@ function Softphone() {
   const [volume, setVolume] = useState(80);
   const [muted, setMuted] = useState(false);
   const [micVol, setMicVol] = useState(100);
+  const [audioLevels, setAudioLevels] = useState<AudioLevels>({ speaker: 0, mic: 0 });
   const gainRef = useRef<GainNode | null>(null);
   const [dnd, setDnd] = useState(false);
   const [autoAnswer, setAutoAnswer] = useState(true);
@@ -173,6 +176,9 @@ function Softphone() {
     const cur = callsRef.current;
     const found = cur.find((c) => c.id === id);
     if (!found && (state === "ringing" || state === "calling")) {
+      // Uma chamada nova sempre tem prioridade sobre o resultado da anterior.
+      setCallResult(null);
+      setCallFailure(null);
       storeHistory(addHistory(historyRef.current, {
         id: crypto.randomUUID(), callId: id, peer: peer || "Desconhecido",
         direction: state === "ringing" ? "incoming" : "outgoing", startedAt: Date.now(), connectedAt: null, endedAt: null,
@@ -259,10 +265,6 @@ function Softphone() {
         const id = p.id || "native";
         if (p.state === "incoming") {
           if (dndRef.current) { dndRejectedIdsRef.current.add(id); nInvoke("sip_hangup", { callId: id }); return; }
-          if (callsRef.current.length === 0 && p.peer) {
-            const incomingNum = historyNumber(p.peer);
-            setCallResult((cur) => (cur && incomingNum && cur.peer === incomingNum ? null : cur));
-          }
           upsertCall(id, p.peer, "ringing"); setSelectedId(id); incomingAlert(alertRef.current, classifyRingKind(p.peer || "")); void flashWindow(true);
           if (autoRef.current) setTimeout(() => nInvoke("sip_answer", { callId: id }).catch(() => {}), 600);
         } else if (p.state === "calling" || p.state === "ringing") upsertCall(id, p.peer, p.state === "ringing" ? "calling" : "calling");
@@ -370,6 +372,68 @@ function Softphone() {
   useEffect(() => { if (audioRef.current) audioRef.current.volume = volume / 100; }, [volume]);
   useEffect(() => { if (native) nInvoke("sip_audio", { speaker: volume, mic: micVol, muted }); }, [native, volume, micVol, muted]);
   useEffect(() => { if (gainRef.current) gainRef.current.gain.value = micVol / 100; }, [micVol]);
+
+  // Desktop: lê os níveis RMS calculados nos blocos reais de RTP, sem capturar outro microfone.
+  useEffect(() => {
+    if (!native) return;
+    let disposed = false;
+    const sample = async () => {
+      try {
+        const next = await nInvoke<AudioLevels>("sip_audio_levels");
+        if (!disposed) setAudioLevels((prev) => ({
+          speaker: smoothAudioLevel(prev.speaker, next.speaker),
+          mic: smoothAudioLevel(prev.mic, next.mic),
+        }));
+      } catch { if (!disposed) setAudioLevels({ speaker: 0, mic: 0 }); }
+    };
+    void sample();
+    const timer = window.setInterval(() => { void sample(); }, 100);
+    return () => { disposed = true; window.clearInterval(timer); };
+  }, [native]);
+
+  // Navegador: analisa as trilhas já usadas pelo WebRTC; não abre uma segunda captura de microfone.
+  useEffect(() => {
+    if (native || selected?.state !== "active") {
+      setAudioLevels({ speaker: 0, mic: 0 });
+      return;
+    }
+    let ctx: AudioContext;
+    try { ctx = new AudioContext(); } catch { setAudioLevels({ speaker: 0, mic: 0 }); return; }
+    void ctx.resume().catch(() => {});
+    const sources: MediaStreamAudioSourceNode[] = [];
+    const makeMeter = (stream: MediaStream | null) => {
+      if (!stream || stream.getAudioTracks().length === 0) return null;
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.25;
+      const source = ctx.createMediaStreamSource(stream);
+      source.connect(analyser);
+      sources.push(source);
+      return { analyser, data: new Uint8Array(analyser.fftSize) };
+    };
+    const remote = audioRef.current?.srcObject;
+    const speakerMeter = makeMeter(remote instanceof MediaStream ? remote : null);
+    const senderTrack = sessionsRef.current[selected.id]?.connection?.getSenders?.()
+      .find((sender: RTCRtpSender) => sender.track?.kind === "audio")?.track as MediaStreamTrack | undefined;
+    const micMeter = makeMeter(senderTrack ? new MediaStream([senderTrack]) : null);
+    const sample = () => {
+      if (speakerMeter) speakerMeter.analyser.getByteTimeDomainData(speakerMeter.data);
+      if (micMeter) micMeter.analyser.getByteTimeDomainData(micMeter.data);
+      setAudioLevels((prev) => ({
+        speaker: smoothAudioLevel(prev.speaker, speakerMeter ? audioLevelFromBytes(speakerMeter.data) : 0),
+        mic: smoothAudioLevel(prev.mic, micMeter ? audioLevelFromBytes(micMeter.data) : 0),
+      }));
+    };
+    sample();
+    const timer = window.setInterval(sample, 50);
+    return () => {
+      window.clearInterval(timer);
+      sources.forEach((source) => source.disconnect());
+      speakerMeter?.analyser.disconnect();
+      micMeter?.analyser.disconnect();
+      void ctx.close().catch(() => {});
+    };
+  }, [native, selected?.id, selected?.state]);
 
   const ownExt = (savedCfg.login || savedCfg.user).trim();
   const operatorDisplayName = (operatorName || savedCfg.user || savedCfg.login || "").trim();
@@ -1127,8 +1191,8 @@ function Softphone() {
               <input ref={dialInputRef} value={number} maxLength={32} onChange={(e) => setNumber(e.target.value.replace(/[^0-9*#+]/g, ""))} onPaste={(e) => { const raw = e.clipboardData.getData("text/plain") || e.clipboardData.getData("text"); const clean = sanitizeDialPaste(raw); if (clean) { e.preventDefault(); lastPasteAtRef.current = Date.now(); setNumber(clean); } }} onKeyDown={(e) => { if (e.key === "*" && spyActive) { e.preventDefault(); keyTone("*", volume); sendCallDigit("*"); return; } if (e.key === "Enter" && number.trim()) { e.preventDefault(); void call(); } }}
                 placeholder={selected || dialing ? "Discar apto / ramal · Enter liga" : "Digite o número"} aria-label={selected || dialing ? "Número da nova linha" : "Número"}
                 className="h-7 w-full bg-transparent text-center font-display text-base tracking-wider text-foreground outline-none placeholder:text-[11px] placeholder:text-muted-foreground" />
-              {callResult && singleCallMode && (
-                <CallResultCard result={callResult} enabled={reg === "registered" && calls.length < 4} onDial={(peer) => void call(peer)} onDismiss={() => setCallResult(null)} />
+              {callResult && singleCallMode && calls.length === 0 && (
+                <CallResultCard result={callResult} enabled={reg === "registered"} onDial={(peer) => void call(peer)} onDismiss={() => setCallResult(null)} />
               )}
               {callFailure && (
                 <div role="alert" className="phone-fail-bar mt-0.5 flex w-full shrink-0 items-center justify-between gap-1.5 rounded-lg border border-destructive/60 bg-destructive/15 px-2 py-0.5 text-[10px] text-destructive">
@@ -1166,9 +1230,9 @@ function Softphone() {
               <button aria-label="Apagar" onClick={() => setNumber((n) => n.slice(0, -1))} className="rounded-full p-1.5 text-muted-foreground hover:bg-secondary"><Delete size={17} /></button>
             </div>
 
-            <div className="mt-1.5 grid shrink-0 grid-cols-2 gap-2 text-muted-foreground">
-              <label className="flex items-center gap-1" title={`Alto-falante ${volume}`}><Volume2 size={13} /><input type="range" min={0} max={100} value={volume} onChange={(e) => setVolume(+e.target.value)} className="w-full min-w-0 accent-[var(--primary)]" aria-label="Volume" /></label>
-              <label className="flex items-center gap-1" title={`Microfone ${micVol}`}><Mic size={13} /><input type="range" min={0} max={200} value={micVol} onChange={(e) => setMicVol(+e.target.value)} className="w-full min-w-0 accent-[var(--primary)]" aria-label="Volume do microfone" /></label>
+            <div className="mt-1.5 grid shrink-0 grid-cols-2 gap-2">
+              <AudioLevelControl icon={<Volume2 size={13} />} label="Alto-falante" value={volume} max={100} level={audioLevels.speaker} onChange={setVolume} ariaLabel="Volume" />
+              <AudioLevelControl icon={<Mic size={13} />} label="Microfone" value={micVol} max={200} level={audioLevels.mic} onChange={setMicVol} ariaLabel="Volume do microfone" />
             </div>
             {log && <p className="mt-1 shrink-0 truncate text-center text-[10px] text-destructive" title={log}>{log}</p>}
             <button onClick={() => setEmergency(true)} disabled={reg !== "registered" || calls.length >= 4} className="mt-1.5 flex w-full shrink-0 items-center justify-center gap-1.5 rounded-lg bg-destructive py-1.5 text-[11px] font-semibold uppercase tracking-wide text-destructive-foreground shadow transition hover:brightness-110 active:scale-[0.98] disabled:opacity-40"><Siren size={13} /> Liberação de emergência</button>

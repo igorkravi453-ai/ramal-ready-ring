@@ -48,3 +48,6 @@
   - Verificação local: 76 testes aprovados; fluxo no navegador com central simulada confirmou teclado durante chamada, nenhum DTMF indevido, resultado persistente, rediscagem do mesmo número, fechamento e telefone sem mudança de tamanho; Windows/Issabel real continua pendente acima.
 - [x] Adicionar DND Intervalo: destaque próprio, contagem regressiva de 1 hora e tempo excedido no telefone e no monitoramento, sem contar como ausência física.
 - [x] Redesenhar a janela flutuante conforme modelo aprovado: 300 px, altura estável, linhas compactas, número em destaque, apoio integrado com segurar por 1 segundo, quatro ações em uma linha e sem rolagem vertical.
+- [ ] Adicionar medidores translúcidos de microfone e alto-falante somente no painel principal, com cores por intensidade e dados do áudio real no desktop e no navegador.
+- [ ] Impedir que o retorno da chamada anterior encubra uma chamada nova; mostrar rediscagem somente sem nenhuma chamada em andamento.
+- [ ] Fazer Abrir restaurar e trazer a janela flutuante à frente quando estiver minimizada ou sob outros aplicativos.

@@ -66,7 +66,15 @@ export async function openCallWindow(onTop = true) {
   if (!isNative()) return;
   const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   const existing = await WebviewWindow.getByLabel("call");
-  if (existing) { await existing.setFocus(); return; }
+  if (existing) {
+    // No Windows, foco sozinho não restaura uma janela minimizada nem a traz sobre outros apps.
+    await existing.unminimize().catch(() => {});
+    await existing.show().catch(() => {});
+    await existing.setAlwaysOnTop(true).catch(() => {});
+    await existing.setFocus().catch(() => {});
+    if (!onTop) window.setTimeout(() => { void existing.setAlwaysOnTop(false).catch(() => {}); }, 250);
+    return;
+  }
   const saved = readCallPosition(NATIVE_CALL_POSITION_KEY);
   const savedSize = readCallSize(NATIVE_CALL_SIZE_KEY);
   const targetSize = clampCallSize(

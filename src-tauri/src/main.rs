@@ -61,12 +61,17 @@ fn sip_audio(s: State<App>, speaker: u32, mic: u32, muted: bool) {
     s.ctl.mic.store(mic, Ordering::Relaxed);
     s.ctl.muted.store(muted, Ordering::Relaxed);
 }
+#[tauri::command]
+fn sip_audio_levels(s: State<App>) -> serde_json::Value {
+    let (speaker, mic) = s.ctl.levels();
+    serde_json::json!({ "speaker": speaker, "mic": mic })
+}
 
 fn main() {
     tauri::Builder::default()
         .manage(App { engine: Mutex::new(None), ctl: Arc::new(MediaCtl::new()) })
         .invoke_handler(tauri::generate_handler![
-            sip_register, sip_unregister, sip_call, sip_answer, sip_resume, sip_hold, sip_hangup, sip_dtmf, sip_service, sip_set_dnd, sip_transfer, sip_subscribe, sip_audio
+            sip_register, sip_unregister, sip_call, sip_answer, sip_resume, sip_hold, sip_hangup, sip_dtmf, sip_service, sip_set_dnd, sip_transfer, sip_subscribe, sip_audio, sip_audio_levels
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o Softphone");
