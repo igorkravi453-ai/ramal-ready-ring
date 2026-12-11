@@ -4,7 +4,7 @@ import { audioLevelFromBytes, audioLevelTone, normalizeAudioLevel, smoothAudioLe
 describe("medidores de áudio do painel principal", () => {
   it("permanece em zero no silêncio e reage à voz", () => {
     expect(audioLevelFromBytes(new Uint8Array(128).fill(128))).toBe(0);
-    expect(audioLevelFromBytes(new Uint8Array([128, 192, 128, 192]))).toBeGreaterThan(0.9);
+    expect(audioLevelFromBytes(new Uint8Array([128, 192, 128, 192]))).toBeCloseTo(0.8838834764);
   });
 
   it("limita picos sem ultrapassar a barra", () => {

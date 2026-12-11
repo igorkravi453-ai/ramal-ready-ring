@@ -3225,7 +3225,7 @@ dependencies = [
 
 [[package]]
 name = "softphone"
-version = "0.8.5"
+version = "0.8.7"
 dependencies = [
  "cpal",
  "md5",

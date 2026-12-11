@@ -272,7 +272,7 @@ export function formatRelativeAge(ageMs: number): string {
 }
 
 /** Auditoria ao vivo via Lovable Cloud (HTTPS / Realtime). */
-export const APP_VERSION = "0.8.6";
+export const APP_VERSION = "0.8.7";
 export const CLOUD_HEARTBEAT_MS = 20_000;
 export const CLOUD_TTL_MS = 50_000;
 const PRESENCE_STATES: readonly Presence[] = ["unknown", "offline", "idle", "ringing", "busy", "dnd"];
