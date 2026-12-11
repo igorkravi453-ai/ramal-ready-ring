@@ -43,6 +43,27 @@
       "when": 1796136624471,
       "tag": "0005_allow_sos_call_alerts_and_deprecate_parked_calls",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796994044343,
+      "tag": "0006_tighten_operator_presence_policies",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796994061723,
+      "tag": "0007_fix_operator_presence_states",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796994073486,
+      "tag": "0008_operator_presence_update_no_age_limit",
+      "breakpoints": true
     }
   ]
 }
