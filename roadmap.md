@@ -46,5 +46,5 @@
 - [x] v0.8.2: abas presas à esquerda sem redimensionar o telefone ou a chamada; corrigir digitação durante chamada flutuante; manter resultado da chamada com rediscagem e fechamento; revisar e testar regressões.
 
   - Verificação local: 76 testes aprovados; fluxo no navegador com central simulada confirmou teclado durante chamada, nenhum DTMF indevido, resultado persistente, rediscagem do mesmo número, fechamento e telefone sem mudança de tamanho; Windows/Issabel real continua pendente acima.
-- [ ] Adicionar DND Intervalo: destaque próprio, contagem regressiva de 1 hora e tempo excedido no telefone e no monitoramento, sem contar como ausência física.
-- [ ] Redesenhar a janela flutuante conforme modelo aprovado: 300 px, altura estável, linhas compactas, número em destaque, apoio integrado com segurar por 1 segundo, quatro ações em uma linha e sem rolagem vertical.
+- [x] Adicionar DND Intervalo: destaque próprio, contagem regressiva de 1 hora e tempo excedido no telefone e no monitoramento, sem contar como ausência física.
+- [x] Redesenhar a janela flutuante conforme modelo aprovado: 300 px, altura estável, linhas compactas, número em destaque, apoio integrado com segurar por 1 segundo, quatro ações em uma linha e sem rolagem vertical.
