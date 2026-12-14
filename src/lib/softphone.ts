@@ -300,8 +300,10 @@ export function freshCloud(item: CloudPresence | undefined, now: number): boolea
  * se encerrou o plantão ou parou de enviar heartbeat, fica offline sem voltar para "idle" do BLF.
  */
 export function resolveStationPresence(cloudItem: CloudPresence | undefined, blf: Presence | undefined, now: number): Presence {
-  if (cloudItem) return freshCloud(cloudItem, now) ? cloudItem.state : "offline";
-  return blf || "unknown";
+  if (cloudItem && freshCloud(cloudItem, now)) return cloudItem.state;
+  // Sem sinal recente da nuvem: usa o status do Issabel (BLF) automaticamente.
+  if (blf && blf !== "unknown") return blf;
+  return cloudItem ? "offline" : "unknown";
 }
 
 /** Converte linhas do RPC list_operator_presence; usa idades calculadas no servidor para evitar diferença de relógio entre PCs. */

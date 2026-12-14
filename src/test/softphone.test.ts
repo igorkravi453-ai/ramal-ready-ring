@@ -99,7 +99,8 @@ describe("auditoria ao vivo na nuvem", () => {
       expect(freshCloud(updated, 1_000)).toBe(true);
       expect(resolveStationPresence(updated, "offline", 1_000)).toBe(state);
       expect(resolveStationPresence(updated, "offline", 2_000)).toBe(state);
-      expect(resolveStationPresence(updated, "idle", 1_999 + CLOUD_TTL_MS)).toBe("offline");
+      expect(resolveStationPresence(updated, undefined, 1_999 + CLOUD_TTL_MS)).toBe("offline");
+      expect(resolveStationPresence(updated, "idle", 1_999 + CLOUD_TTL_MS)).toBe("idle");
     }
   });
   it("converte linhas do RPC preservando motivo do DND, AA desligado e tempos sem depender do relógio local", () => {
@@ -217,11 +218,11 @@ describe("bloqueio anti-chute do PIN e troca centralizada", () => {
 
 describe("status offline definitivo e posições fixas das estações", () => {
   const offlineCloud: CloudPresence = { ext: "2105", name: "Supervisor", state: "offline", reason: "", aa: true, activeCalls: 0, callsAnswered: 0, since: 1_000, receivedAt: 1_000 };
-  it("mantém offline na nuvem mesmo se o Issabel BLF reportar idle após expirar o heartbeat", () => {
-    expect(resolveStationPresence(offlineCloud, "idle", 1_000 + CLOUD_TTL_MS + 60_000)).toBe("offline");
+  it("sem sinal da nuvem, cai automaticamente para o status do Issabel", () => {
+    expect(resolveStationPresence(offlineCloud, "idle", 1_000 + CLOUD_TTL_MS + 60_000)).toBe("idle");
     expect(resolveStationPresence(offlineCloud, "idle", 5_000)).toBe("offline");
   });
-  it("usa o BLF apenas quando o ramal nunca reportou na nuvem", () => {
+  it("usa o BLF quando o ramal nunca reportou na nuvem", () => {
     expect(resolveStationPresence(undefined, "busy", 5_000)).toBe("busy");
     expect(resolveStationPresence(undefined, undefined, 5_000)).toBe("unknown");
   });
