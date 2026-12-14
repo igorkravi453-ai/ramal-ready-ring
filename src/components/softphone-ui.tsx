@@ -160,6 +160,12 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
     const intervalDnd = st === "dnd" && isIntervalDndReason(dndReason);
     const since = presSince[c.ext];
     const intervalExceeded = intervalDnd && !!since && intervalStatus(since, now).exceeded;
+    const intervalTime = intervalDnd && since != null
+      ? intervalStatus(since, now)
+      : null;
+    const intervalClock = intervalTime
+      ? `${intervalTime.exceeded ? "+" : ""}${formatDuration(intervalTime.exceeded ? intervalTime.exceededMs : intervalTime.remainingMs)}`
+      : null;
     const longCall = st === "busy" && since ? callDurationAlert(now - since) : "normal";
     const tone = st === "idle"
       ? "text-success"
@@ -264,9 +270,25 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
                   <span title={aa[c.ext] ? "Atendimento automático ligado" : "Atendimento automático desligado"} className={`shrink-0 rounded px-1 text-[8px] font-semibold ${aa[c.ext] ? "bg-success/15 text-success" : "bg-warning/20 text-warning"}`}>{aa[c.ext] ? "AA" : "AA OFF"}</span>
                 )}
               </span>
-              <span className={`flex items-center gap-1 text-[10px] ${tone}`}><span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDot}`} /><span className="truncate tabular-nums">{statusLine}</span></span>
+              {!intervalDnd && <span title={statusLine} className={`flex items-center gap-1 text-[10px] ${tone}`}><span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDot}`} /><span className="truncate tabular-nums">{statusLine}</span></span>}
             </span>
           </button>
+        )}
+        {!isEditing && intervalDnd && (
+          <div className="mt-1 flex items-center justify-between gap-1 rounded-md bg-interval/10 px-1.5 py-1 text-[10px] text-interval">
+            <span className="flex min-w-0 items-center gap-1">
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-interval" />
+              <span>Intervalo</span>
+              {callCount > 0 && <span title="Em ligação" aria-label="Em ligação" className="shrink-0"><Headphones size={10} /></span>}
+            </span>
+            {intervalClock && (
+              <span
+                aria-label={`${intervalTime?.exceeded ? "Intervalo excedido" : "Tempo restante de intervalo"}: ${intervalClock}`}
+                title={formatDndReasonStatus(dndReason, since, now)}
+                className="shrink-0 whitespace-nowrap rounded bg-interval/20 px-1.5 py-0.5 font-semibold tabular-nums"
+              >{intervalClock}</span>
+            )}
+          </div>
         )}
         {!isEditing && (
           <div className="absolute right-1 top-1.5 flex items-center gap-0.5">
@@ -428,7 +450,7 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
       {!registered && !cloudLive && <p className="mt-2 text-[11px] text-muted-foreground">Aguardando conexão para atualizar os status.</p>}
       <div className="mt-2 min-h-0 flex-1 overflow-y-auto pr-0.5">
         {list.length === 0 && <p className="py-10 text-center text-xs text-muted-foreground">Nenhuma estação ativa no momento. Assim que um operador abrir o Softphone ele aparece aqui automaticamente.</p>}
-        {list.length > 0 && <ul className="grid grid-cols-[repeat(auto-fill,minmax(175px,1fr))] gap-1.5">{list.map(card)}</ul>}
+        {list.length > 0 && <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(190px,100%),1fr))] gap-1.5">{list.map(card)}</ul>}
       </div>
       {dragExt && dragPos && dragStateRef.current && (
         <div

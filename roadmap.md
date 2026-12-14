@@ -1,5 +1,9 @@
 # Ajustes do Softphone
 
+- [x] Remover somente o registro de teste 14501 da presença; preservar 2001 e SAC, que são ramais reais.
+- [x] Exibir o tempo do DND Intervalo em faixa compacta própria, sem corte no monitoramento; verificado no navegador a 1280 e 250 px, incluindo tempo excedido. 94 testes passaram.
+- [ ] Investigar por que a estação real 2001 não envia presença atual; depende de verificar a versão, o plantão e a conexão da estação no Windows. Não excluir 2001 nem SAC como testes.
+
 - [x] PIN do app (1234 de fábrica) para configurações e atend. auto; troca com PIN atual + confirmação. Sem troca de senha do ramal.
 - [x] Monitoramento em janela separada (desktop).
 - [x] Telefone sem rolagem: teclado se ajusta à altura da janela.
