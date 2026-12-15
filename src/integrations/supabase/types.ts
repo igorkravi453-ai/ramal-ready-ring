@@ -153,6 +153,31 @@ export type Database = {
         }
         Relationships: []
       }
+      resident_contacts: {
+        Row: {
+          apartment: string
+          condo: string
+          name: string
+          peer: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          apartment?: string
+          condo?: string
+          name: string
+          peer: string
+          updated_at?: string
+        }
+        Update: {
+          apartment?: string
+          condo?: string
+          name?: string
+          peer?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       supervisor_alerts: {
         Row: {
           created_at: string
@@ -262,6 +287,10 @@ export type Database = {
         Args: { p_current_pin: string; p_new_pin: string }
         Returns: boolean
       }
+      delete_resident_contact: {
+        Args: { p_peer: string; p_pin: string }
+        Returns: undefined
+      }
       get_last_contact: {
         Args: { p_peer: string }
         Returns: {
@@ -304,6 +333,60 @@ export type Database = {
           state_since: string
           updated_at: string
         }[]
+      }
+      list_resident_contacts: {
+        Args: { p_offset?: number; p_pin: string; p_search?: string }
+        Returns: {
+          apartment: string
+          condo: string
+          name: string
+          peer: string
+          updated_at: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "resident_contacts"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
+      lookup_resident_contact: {
+        Args: { p_peer: string; p_pin: string }
+        Returns: {
+          apartment: string
+          condo: string
+          name: string
+          peer: string
+          updated_at: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "resident_contacts"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
+      save_resident_contact: {
+        Args: {
+          p_apartment: string
+          p_condo: string
+          p_name: string
+          p_peer: string
+          p_pin: string
+        }
+        Returns: {
+          apartment: string
+          condo: string
+          name: string
+          peer: string
+          updated_at: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "resident_contacts"
+          isOneToOne: true
+          isSetofReturn: false
+        }
       }
       verify_team_pin: { Args: { p_pin: string }; Returns: boolean }
     }

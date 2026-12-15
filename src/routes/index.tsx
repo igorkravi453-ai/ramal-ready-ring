@@ -1,6 +1,8 @@
 import { Button } from "@/components/ui/button";
 import { AudioLevelControl } from "@/components/audio-level-control";
 import { EmergencyRelease } from "@/components/emergency-release";
+import { ResidentDirectory } from "@/components/resident-directory";
+import { residentLabel, useResidentContact } from "@/lib/resident-contacts";
 import { AttachedDrawer, AttachedDrawerView } from "@/components/attached-drawer";
 import { audioLevelFromBytes, smoothAudioLevel, type AudioLevels } from "@/lib/audio-level";
 import { makeCallResult, shouldRecordEndedCallResult, shouldSendDialerDtmf, type CallResult } from "@/lib/call-result";
@@ -114,6 +116,8 @@ function Softphone() {
   const [dndBusy, setDndBusy] = useState(false);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [showHistory, setShowHistory] = useState(false);
+  const [showDirectory, setShowDirectory] = useState(false);
+  const [directoryPin, setDirectoryPin] = useState("");
   const [historyQuery, setHistoryQuery] = useState("");
   const [alerts, setAlerts] = useState<OperatorInteraction[]>([]);
   const [reaction, setReaction] = useState<OperatorInteraction | null>(null);
@@ -166,6 +170,7 @@ function Softphone() {
   selectedIdRef.current = selectedId;
 
   const selected = calls.find((c) => c.id === selectedId) || null;
+  const resident = useResidentContact(selected?.peer || "", directoryPin);
   const callState = selected?.state || "idle";
 
   function storeCalls(next: UiCall[]) { callsRef.current = next; setCalls(next); }
@@ -561,6 +566,7 @@ function Softphone() {
     .filter((c) => c.ext !== ownExt)
     .map((c) => ({ ext: c.ext, name: c.name }));
   const callWinState: CallWindowState = {
+    resident,
     result: callResult,
     calls, selectedId, muted, registered: reg === "registered", ownExt, lastContact,
     condoNotice: activeCondoNotice
@@ -612,7 +618,7 @@ function Softphone() {
   }, [native, reg, dnd]);
   useEffect(() => {
     if (native && floatingEnabled && (calls.length > 0 || callResult !== null)) void nEmit("call-state", callWinRef.current);
-  }, [native, floatingEnabled, calls, callResult, selectedId, muted, reg, lastContact, activeCondoNotice, dismissedNoticeKey, teamNotices, cloudMonitor.items]);
+  }, [native, floatingEnabled, calls, callResult, selectedId, muted, reg, lastContact, resident, activeCondoNotice, dismissedNoticeKey, teamNotices, cloudMonitor.items]);
   useEffect(() => {
     if (!isNative()) return;
     const offs = [
@@ -813,7 +819,7 @@ function Softphone() {
     if (!shouldSendDialerDtmf(singleCallMode, dialing, spyActive, k) || !sendCallDigit(k)) setNumber((n) => (n + k).slice(0, 32));
   }
 
-  const modalOpen = showCfg || showHistory || showCentralPin || showOpPanel || showTransfer || newC || pinFor !== null || askReason;
+  const modalOpen = showCfg || showHistory || showDirectory || showCentralPin || showOpPanel || showTransfer || newC || pinFor !== null || askReason;
   const callFnRef = useRef(call);
   callFnRef.current = call;
   useEffect(() => {
@@ -1154,6 +1160,7 @@ function Softphone() {
                 <div className="mb-0.5 flex w-full items-center gap-1.5 rounded-lg border border-border/70 bg-secondary/50 px-2 py-1">
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-display text-xs leading-tight text-foreground">{selected.peer}</p>
+                    {resident && <p className="truncate text-[10px] text-primary" title={residentLabel(resident)}>{residentLabel(resident)}</p>}
                     <p className={`text-[9px] leading-tight tabular-nums ${callState === "held" ? "text-warning" : "text-primary"}`}>{CALL_LABEL[callState as CallStatus]}{selected.startedAt ? ` · ${formatDuration(now - selected.startedAt)}` : ""}</p>
                   </div>
                   {(callState === "active" || callState === "held") && (callState === "active"
@@ -1391,6 +1398,7 @@ function Softphone() {
 
         {showHistory && (
           <Modal title="Últimas chamadas" onClose={() => { setShowHistory(false); setHistoryQuery(""); }}>
+            <button onClick={() => { setShowHistory(false); setShowDirectory(true); }} className="rounded-lg border border-border bg-secondary px-3 py-1.5 text-xs text-primary">Agenda de moradores · SAC / Supervisão</button>
             <div className="relative">
               <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <input
@@ -1467,6 +1475,8 @@ function Softphone() {
             onClose={() => setShowTransfer(false)}
           />
         )}
+        {showDirectory && <ResidentDirectory onClose={() => setShowDirectory(false)} onAuthorized={setDirectoryPin} canDial={reg === "registered" && calls.length < 4} onDial={(peer) => { setShowDirectory(false); void call(peer); }} />}
+
         {pinFor && (
           <Modal title={pinFor === "aa" ? "PIN para desativar AA" : "PIN das configurações"} onClose={() => setPinFor(null)}>
             <input

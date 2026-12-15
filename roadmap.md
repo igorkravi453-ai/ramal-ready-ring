@@ -61,5 +61,7 @@
 - [x] Reorganizar cabeçalho, remover IP da tela principal e exemplos dos campos SIP, mostrar identidade no rodapé.
 - [x] Liberação *2 com deslizar até o fim, sem disparo por clique ou arrasto incompleto.
 - [x] Histórico com linhas compactas e rediscagem discreta; busca e tamanho mínimo 260×440 verificados no navegador sem overflow.
-- [ ] Agenda compartilhada de moradores — cadastro exclusivo da supervisão; aguarda escolha de proteção da consulta a dados privados.
+- [x] Agenda compartilhada protegida: busca paginada, cadastro/edição/exclusão por PIN e acesso dentro do Histórico, sem novo ícone no cabeçalho.
+- [x] Identificação por ramal no telefone e janela flutuante para sessões autorizadas; não altera o destino da chamada.
+- [ ] Identificação automática para todas as estações sem PIN/login — aguarda canal privado na VM Linux; não publicar nomes e apartamentos para visitantes anônimos.
 - [x] Toque tradicional repetido e janela de atendimento com AA desligado; abertura, atender/recusar e fim verificados com eventos nativos simulados. Validação de som/janela reais aguarda Windows e Issabel.

@@ -1,0 +1,3 @@
+CREATE FUNCTION public.lookup_resident_contact(p_pin text,p_peer text) RETURNS SETOF public.resident_contacts LANGUAGE plpgsql SECURITY DEFINER SET search_path=public AS $$ BEGIN IF NOT public.verify_team_pin(p_pin) THEN RAISE EXCEPTION 'PIN inválido'; END IF; RETURN QUERY SELECT r.* FROM public.resident_contacts r WHERE r.peer=p_peer; END; $$;
+REVOKE ALL ON FUNCTION public.lookup_resident_contact(text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.lookup_resident_contact(text,text) TO anon,authenticated;

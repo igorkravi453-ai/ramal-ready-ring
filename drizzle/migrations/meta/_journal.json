@@ -64,6 +64,27 @@
       "when": 1796994073486,
       "tag": "0008_operator_presence_update_no_age_limit",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797337041436,
+      "tag": "0009_resident_directory",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797337062875,
+      "tag": "0010_resident_identity_lookup",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797337259694,
+      "tag": "0011_restrict_resident_direct_access",
+      "breakpoints": true
     }
   ]
 }

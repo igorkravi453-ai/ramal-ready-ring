@@ -1,4 +1,5 @@
 import type { CallResult } from "@/lib/call-result";
+import { residentLabel, type ResidentContact } from "@/lib/resident-contacts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BellRing, Check, Clock, LifeBuoy, Mic, MicOff, Pause, Phone, PhoneForwarded, PhoneOff, Play, Plus, X } from "lucide-react";
 import { formatDuration, formatRelativeAge, historyNumber, isEditableElement, SPY_LISTEN_CODE } from "@/lib/softphone";
@@ -31,6 +32,7 @@ export const CALL_LABEL: Record<CallStatus, string> = {
 };
 
 export type CallWindowState = {
+  resident?: ResidentContact | null;
   result?: CallResult | null;
   calls: UiCall[];
   selectedId: string | null;
@@ -229,6 +231,7 @@ function FloatingCallBody({ state, now, onAction }: {
           <div className="flex h-full items-center gap-2 rounded-xl border border-border bg-secondary/40 px-3 py-1">
             <div className="min-w-0 flex-1">
               <p className="truncate font-display text-xl font-semibold leading-tight tracking-tight text-foreground" title={selected.peer}>{selected.peer}</p>
+              {state.resident?.peer === historyNumber(selected.peer) && <p className="truncate text-[10px] font-medium text-primary" title={residentLabel(state.resident)}>{residentLabel(state.resident)}</p>}
               <p className={`truncate text-[10px] leading-tight ${callState === "held" ? "text-warning" : "text-muted-foreground"}`}>
                 {CALL_LABEL[selected.state]}{historyNumber(selected.peer) !== selected.peer ? ` · ${historyNumber(selected.peer)}` : ""}
               </p>
