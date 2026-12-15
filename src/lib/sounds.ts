@@ -25,6 +25,49 @@ export function incomingAlert(volume = 100, kind: RingKind = "external") {
   tone([1175], 0.17, 0.14, v);
   tone([1320], 0.34, 0.22, v);
 }
+/** Traditional double ring, with cancellable oscillators and no downloaded media. */
+export function startTraditionalRing(volume = 100): () => void {
+  if (volume <= 0) return () => {};
+  const c = ac();
+  if (!c) return () => {};
+  const nodes = new Set<OscillatorNode>();
+  const gains = new Set<GainNode>();
+  const pulse = (delay: number) => {
+    const gain = c.createGain();
+    gains.add(gain);
+    gain.connect(c.destination);
+    const start = c.currentTime + delay;
+    const level = 0.07 * Math.min(100, volume) / 100;
+    gain.gain.setValueAtTime(0, start);
+    gain.gain.linearRampToValueAtTime(level, start + 0.02);
+    gain.gain.setValueAtTime(level, start + 0.38);
+    gain.gain.linearRampToValueAtTime(0, start + 0.42);
+    let remaining = 2;
+    for (const freq of [440, 480]) {
+      const oscillator = c.createOscillator();
+      nodes.add(oscillator);
+      oscillator.frequency.value = freq;
+      oscillator.connect(gain);
+      oscillator.onended = () => {
+        nodes.delete(oscillator);
+        oscillator.disconnect();
+        if (--remaining === 0) { gains.delete(gain); gain.disconnect(); }
+      };
+      oscillator.start(start);
+      oscillator.stop(start + 0.42);
+    }
+  };
+  const ring = () => { pulse(0); pulse(0.65); };
+  ring();
+  const timer = setInterval(ring, 3000);
+  return () => {
+    clearInterval(timer);
+    for (const gain of gains) gain.disconnect();
+    for (const oscillator of nodes) { try { oscillator.stop(); } catch {} }
+    gains.clear();
+    nodes.clear();
+  };
+}
 /** Sinal curto de ocupado / recusa do Issabel (3 pulsos de 425 Hz). */
 export function busyAlert(volume = 100) {
   const v = 0.16 * volume / 100;

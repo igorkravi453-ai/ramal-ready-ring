@@ -184,6 +184,7 @@
 
 /* Compact by the phone's own height, including the desktop title bar. */
 .phone-shell { container: phone / size; }
+.compact-history { scrollbar-width: thin; scrollbar-color: var(--accent) transparent; }
 @container phone (max-height: 480px) {
   .phone-shell > header { min-height: 30px; }
   .phone-shell > .mt-1\.5 { margin-top: 4px; }
