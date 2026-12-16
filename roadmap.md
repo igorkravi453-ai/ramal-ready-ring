@@ -58,6 +58,7 @@
   - Verificação local: 94 testes aprovados, tipos e build OK; painel normal e compacto sem rolagem no Playwright. Motor nativo não compilou neste Linux por ausência de `glib-2.0`; validação de áudio e janela real permanece no Windows/Issabel.
 
 ## Ajustes aprovados — visual compacto
+- [x] Barra da porta à metade, sem texto permanente, com confirmação antes de *2. Cancelar, Escape, clique fora e perda de registro não enviam; confirmação envia uma vez. 108 testes passaram; navegador verificado em 1280×1800 e 260×440 com transporte simulado. Porta real aguarda Windows/Issabel.
 - [x] Reorganizar cabeçalho, remover IP da tela principal e exemplos dos campos SIP, mostrar identidade no rodapé.
 - [x] Liberação *2 com deslizar até o fim, sem disparo por clique ou arrasto incompleto.
 - [x] Histórico com linhas compactas e rediscagem discreta; busca e tamanho mínimo 260×440 verificados no navegador sem overflow.
