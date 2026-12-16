@@ -187,6 +187,9 @@ struct Inner {
     calls: HashMap<String, Call>,
     active_call: Option<String>,
     dnd: bool,
+    unregister_done: bool,
+    unregister_ok: bool,
+    service_outcomes: HashMap<String, bool>,
 }
 
 pub struct Engine {
@@ -213,7 +216,7 @@ impl Engine {
             sock, server, domain, cfg, ip, port, emit, ctl, running: AtomicBool::new(true),
             inner: Mutex::new(Inner {
                 pending: HashMap::new(), reg_call_id: format!("{}@softphone", rand_hex(20)), reg_tag: rand_hex(10),
-                reg_cseq: 0, next_reg: Instant::now(), registered: false, subs: HashMap::new(), calls: HashMap::new(), active_call: None, dnd: false,
+                reg_cseq: 0, next_reg: Instant::now(), registered: false, subs: HashMap::new(), calls: HashMap::new(), active_call: None, dnd: false, unregister_done: false, unregister_ok: false, service_outcomes: HashMap::new(),
             }),
         });
         (eng.emit)("sip-reg", json!({"state": "connecting"}));
@@ -224,15 +227,26 @@ impl Engine {
         Ok(eng)
     }
 
-    pub fn stop(&self) {
+    /// Mantém o receptor ativo até o Issabel responder ao REGISTER Expires: 0,
+    /// inclusive ao desafio 401/407, ou até um limite curto de segurança.
+    pub fn stop(&self) -> bool {
         let ids: Vec<String> = self.inner.lock().unwrap().calls.keys().cloned().collect();
         for id in ids { self.hangup(Some(&id)); }
         let mut i = self.inner.lock().unwrap();
         let subs: Vec<String> = i.subs.keys().cloned().collect();
         for ext in subs { self.send_subscribe(&mut i, &ext, 0); }
+        i.unregister_done = !i.registered;
+        i.unregister_ok = !i.registered;
         if i.registered { self.send_register(&mut i, 0); }
         drop(i);
+        let deadline = Instant::now() + Duration::from_millis(2500);
+        while self.running.load(Ordering::Relaxed) && Instant::now() < deadline {
+            if self.inner.lock().unwrap().unregister_done { break; }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let confirmed = self.inner.lock().unwrap().unregister_ok;
         self.running.store(false, Ordering::Relaxed);
+        confirmed
     }
 
     fn aor(&self) -> String { format!("sip:{}@{}", self.user(), self.domain) }
@@ -363,7 +377,16 @@ impl Engine {
         match method.as_str() {
             "REGISTER" => {
                 let exp0 = req.extra.iter().any(|e| e == "Expires: 0");
-                if (200..300).contains(&code) && !exp0 {
+                if exp0 {
+                    i.unregister_done = true;
+                    i.unregister_ok = (200..300).contains(&code);
+                    i.registered = false;
+                    if (200..300).contains(&code) {
+                        (self.emit)("sip-reg", json!({"state": "off"}));
+                    } else {
+                        (self.emit)("sip-reg", json!({"state": "failed", "reason": format!("{code} {}", m.start.splitn(3, ' ').nth(2).unwrap_or(""))}));
+                    }
+                } else if (200..300).contains(&code) {
                     let first = !i.registered;
                     i.registered = true;
                     (self.emit)("sip-reg", json!({"state": "registered"}));
@@ -372,7 +395,7 @@ impl Engine {
                         i.subs.clear();
                         for e in exts { self.send_subscribe(&mut i, &e, SUB_EXPIRES); }
                     }
-                } else if !(200..300).contains(&code) {
+                } else {
                     i.registered = false;
                     i.next_reg = Instant::now() + Duration::from_secs(30);
                     (self.emit)("sip-reg", json!({"state": "failed", "reason": format!("{code} {}", m.start.splitn(3, ' ').nth(2).unwrap_or(""))}));
@@ -391,6 +414,8 @@ impl Engine {
             }
             "INVITE" => {
                 let is_active = i.active_call.as_deref() == Some(req.call_id.as_str());
+                let service_confirmed = (200..300).contains(&code) && i.calls.get(&req.call_id).map(|c| c.service).unwrap_or(false);
+                if service_confirmed { i.service_outcomes.insert(req.call_id.clone(), true); }
                 let Some(c) = i.calls.get_mut(&req.call_id) else { return };
                 if (200..300).contains(&code) {
                     if let Some(t) = m.h("to").and_then(tag_of) { c.remote_tag = Some(t); }
@@ -426,6 +451,7 @@ impl Engine {
                     let svc = c.service;
                     let peer = c.peer.clone();
                     let phrase = m.start.splitn(3, ' ').nth(2).unwrap_or("").trim().to_string();
+                    if svc { i.service_outcomes.insert(req.call_id.clone(), false); }
                     i.calls.remove(&req.call_id);
                     if i.active_call.as_deref() == Some(req.call_id.as_str()) { i.active_call = None; }
                     if !svc { (self.emit)("sip-call", json!({"id": req.call_id, "state": "ended", "peer": peer, "reason": code, "reasonPhrase": phrase})); }
@@ -797,16 +823,23 @@ impl Engine {
         Ok(())
     }
 
-    /// Disca um código de serviço (*78/*79) sem mostrar chamada na tela e desliga após alguns segundos.
+    /// Disca *78/*79 sem mostrar chamada e só confirma após o 200 OK do Issabel.
     pub fn service_code(self: &Arc<Self>, code: &str) -> Result<(), String> {
         let id = self.call(code, true)?;
-        let me = self.clone();
-        thread::spawn(move || {
-            thread::sleep(Duration::from_millis(3000));
-            let is_svc = me.inner.lock().unwrap().calls.get(&id).map(|c| c.service).unwrap_or(false);
-            if is_svc { me.hangup(Some(&id)); }
-        });
-        Ok(())
+        let deadline = Instant::now() + Duration::from_millis(6000);
+        let result = loop {
+            let outcome = self.inner.lock().unwrap().service_outcomes.get(&id).copied();
+            if let Some(ok) = outcome {
+                break if ok { Ok(()) } else { Err("O Issabel recusou o código de serviço".to_string()) };
+            }
+            if Instant::now() >= deadline {
+                break Err("O Issabel não confirmou o código de serviço".to_string());
+            }
+            thread::sleep(Duration::from_millis(25));
+        };
+        self.hangup(Some(&id));
+        self.inner.lock().unwrap().service_outcomes.remove(&id);
+        result
     }
 
     pub fn set_dnd(&self, enabled: bool) {
@@ -862,7 +895,7 @@ mod tests {
             ip: "127.0.0.1".into(), port: 5060, emit: Box::new(|_, _| {}),
             inner: Mutex::new(Inner {
                 pending: HashMap::new(), reg_call_id: "reg".into(), reg_tag: "tag".into(), reg_cseq: 0,
-                next_reg: Instant::now(), registered: true, subs: HashMap::new(), calls: HashMap::new(), active_call: None, dnd: false,
+                next_reg: Instant::now(), registered: true, subs: HashMap::new(), calls: HashMap::new(), active_call: None, dnd: false, unregister_done: false, unregister_ok: false, service_outcomes: HashMap::new(),
             }),
             running: AtomicBool::new(false), ctl: Arc::new(MediaCtl::new()),
         }
@@ -949,6 +982,59 @@ mod tests {
     }
 
     #[test]
+    fn unregister_accepts_digest_challenge_and_finishes_only_after_200_ok() {
+        let e = test_engine();
+        {
+            let mut i = e.inner.lock().unwrap();
+            e.send_register(&mut i, 0);
+        }
+        let first = e.inner.lock().unwrap().pending.get("reg REGISTER").cloned().unwrap();
+        let challenge = format!("SIP/2.0 401 Unauthorized\r\nCall-ID: reg\r\nCSeq: {} REGISTER\r\nWWW-Authenticate: Digest realm=\"asterisk\", nonce=\"abc123\"\r\n\r\n", first.cseq);
+        e.on_response(Msg::parse(&challenge).unwrap());
+        let authenticated = e.inner.lock().unwrap().pending.get("reg REGISTER").cloned().unwrap();
+        assert_eq!(authenticated.tries, 1);
+        assert!(authenticated.extra.iter().any(|h| h == "Expires: 0"));
+        assert!(!e.inner.lock().unwrap().unregister_done);
+        let ok = format!("SIP/2.0 200 OK\r\nCall-ID: reg\r\nCSeq: {} REGISTER\r\n\r\n", authenticated.cseq);
+        e.on_response(Msg::parse(&ok).unwrap());
+        let i = e.inner.lock().unwrap();
+        assert!(i.unregister_done);
+        assert!(i.unregister_ok);
+        assert!(!i.registered);
+    }
+
+    #[test]
+    fn unregister_rejection_is_not_reported_as_success() {
+        let e = test_engine();
+        {
+            let mut i = e.inner.lock().unwrap();
+            e.send_register(&mut i, 0);
+        }
+        let req = e.inner.lock().unwrap().pending.get("reg REGISTER").cloned().unwrap();
+        let rejected = format!("SIP/2.0 603 Decline\r\nCall-ID: reg\r\nCSeq: {} REGISTER\r\n\r\n", req.cseq);
+        e.on_response(Msg::parse(&rejected).unwrap());
+        let i = e.inner.lock().unwrap();
+        assert!(i.unregister_done);
+        assert!(!i.unregister_ok);
+    }
+
+    #[test]
+    fn service_code_waits_for_issabel_confirmation() {
+        let e = Arc::new(test_engine());
+        let worker = e.clone();
+        let handle = thread::spawn(move || worker.service_code("*78"));
+        let id = loop {
+            let found = e.inner.lock().unwrap().calls.values().find(|c| c.service).map(|c| c.call_id.clone());
+            if let Some(id) = found { break id; }
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert!(!handle.is_finished());
+        let ok = format!("SIP/2.0 200 OK\r\nCall-ID: {id}\r\nCSeq: 1 INVITE\r\nTo: <sip:*78@192.168.200.11>;tag=remote\r\nContact: <sip:*78@192.168.200.11>\r\n\r\n");
+        e.on_response(Msg::parse(&ok).unwrap());
+        assert!(handle.join().unwrap().is_ok());
+    }
+
+    #[test]
     fn service_code_dnd_works_during_active_call_without_holding_it() {
         let e = test_engine();
         let active = e.call("180402", false).unwrap();
@@ -1007,7 +1093,7 @@ mod tests {
             emit: Box::new(move |ev, payload| { sink.lock().unwrap().push((ev.to_string(), payload)); }),
             inner: Mutex::new(Inner {
                 pending: HashMap::new(), reg_call_id: "reg".into(), reg_tag: "tag".into(), reg_cseq: 0,
-                next_reg: Instant::now(), registered: true, subs: HashMap::new(), calls: HashMap::new(), active_call: None, dnd: false,
+                next_reg: Instant::now(), registered: true, subs: HashMap::new(), calls: HashMap::new(), active_call: None, dnd: false, unregister_done: false, unregister_ok: false, service_outcomes: HashMap::new(),
             }),
             running: AtomicBool::new(false), ctl: Arc::new(MediaCtl::new()),
         };

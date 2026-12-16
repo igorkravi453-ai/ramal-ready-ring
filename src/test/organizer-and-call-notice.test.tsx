@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/interactions", () => ({ useSupervisorInteractions: () => ({}) }));
 vi.mock("@/lib/cloud-extras", () => ({ useSupervisorAlerts: () => ({ alerts: [], dismiss: vi.fn() }) }));
+vi.mock("@/lib/feedback", () => ({ useUnreadSoftphoneFeedback: () => ({ unread: 2, refresh: vi.fn() }) }));
 vi.mock("@/lib/team-board", () => ({
   setOperatorMessagingEnabled: vi.fn(),
   useTeamNotices: () => [],
@@ -15,6 +16,12 @@ import { WebFloatingCall, type CallWindowState } from "@/components/call-window"
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("organizador por pointer events e aviso do mural na janela flutuante", () => {
+  it("mostra uma bolinha discreta quando existem feedbacks novos", () => {
+    render(<OpsPanel contacts={[]} pres={{}} presSince={{}} now={Date.now()} semaforo={DEFAULT_SEMAFORO} onCall={() => {}} onAdd={() => {}} onRemove={() => {}} registered />);
+    expect(screen.getByRole("button", { name: "Abrir feedbacks" })).toBeInTheDocument();
+    expect(screen.getByLabelText("2 feedbacks não lidos")).toBeInTheDocument();
+  });
+
   it("reordena estações ao arrastar com pointer events sem depender de HTML5 DnD", () => {
     const onOrderChange = vi.fn();
     const contacts = [

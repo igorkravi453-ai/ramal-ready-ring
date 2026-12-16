@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Plus, Trash2, X, Minus, Square, MessageSquare, MessageSquareOff, Megaphone, ArrowUpDown, Pencil, KeyRound, AlertTriangle, Check, Headphones, GripVertical, LifeBuoy, SkipForward } from "lucide-react";
+import { Plus, Trash2, X, Minus, Square, MessageSquare, MessageSquareOff, MessageSquareText, Megaphone, ArrowUpDown, Pencil, KeyRound, AlertTriangle, Check, Headphones, GripVertical, LifeBuoy, SkipForward } from "lucide-react";
 import { callDurationAlert, formatDndReasonStatus, formatDuration, freshCloud, intervalStatus, isEditableElement, isIntervalDndReason, isPhysicalDndReason, mergeContactsWithCloud, orderContacts, reorderStation, resolveStationPresence, spyListenCode, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
 import { useCloudPresenceMonitor } from "@/lib/cloud-presence";
 import { useSupervisorAlerts } from "@/lib/cloud-extras";
@@ -9,6 +9,8 @@ import { InteractionModal } from "@/components/interaction-ui";
 import { NoticeBoardModal } from "@/components/operator-panel";
 import { CentralPinModal } from "@/components/pin-modal";
 import { isNative, nEmit, nListen, setOnTop, winAction } from "@/lib/native-sip";
+import { FeedbackInboxModal } from "@/components/feedback-ui";
+import { useUnreadSoftphoneFeedback } from "@/lib/feedback";
 
 export type Contact = AuditContact;
 export type Semaforo = { on: boolean; green: number; yellow: number };
@@ -74,7 +76,9 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
   const [editValue, setEditValue] = useState("");
   const [showPinModal, setShowPinModal] = useState(false);
   const [showNoticeModal, setShowNoticeModal] = useState(false);
+  const [showFeedback, setShowFeedback] = useState(false);
   const [msgToggleBusy, setMsgToggleBusy] = useState(false);
+  const stationFeedback = useUnreadSoftphoneFeedback(true);
   const latestInteractions = useSupervisorInteractions(true);
   const supAlerts = useSupervisorAlerts(true);
   const teamNotices = useTeamNotices(true);
@@ -334,6 +338,10 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
           <button onClick={() => setShowNoticeModal(true)} aria-label="Mural de recados" title="Publicar avisos no mural e alertas por condomínio" className={`relative flex items-center gap-0.5 rounded-md px-1.5 py-1 font-medium ${teamNotices.length > 0 ? "bg-warning/15 text-warning" : "text-muted-foreground hover:bg-secondary hover:text-foreground"}`}>
             <Megaphone size={11} />Mural{teamNotices.length > 0 ? ` (${teamNotices.length})` : ""}
           </button>
+          <button onClick={() => setShowFeedback(true)} aria-label="Abrir feedbacks" title="Sugestões e problemas enviados pelas estações" className={`relative flex items-center gap-0.5 rounded-md px-1.5 py-1 font-medium ${stationFeedback.unread > 0 ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-secondary hover:text-foreground"}`}>
+            <MessageSquareText size={11} />Feedbacks
+            {stationFeedback.unread > 0 && <span aria-label={`${stationFeedback.unread} feedbacks não lidos`} className="absolute right-0 top-0 h-1.5 w-1.5 rounded-full bg-primary ring-1 ring-card" />}
+          </button>
           <button onClick={() => setShowPinModal(true)} aria-label="Alterar PIN da equipe" title="Alterar PIN central de todas as estações" className="flex items-center gap-0.5 rounded-md px-1.5 py-1 text-muted-foreground hover:bg-secondary hover:text-foreground"><KeyRound size={11} />PIN</button>
           <button onClick={onAdd} aria-label="Adicionar contato" className="flex items-center gap-0.5 rounded-md px-1.5 py-1 text-primary hover:bg-primary/10"><Plus size={12} />Contato</button>
         </div>
@@ -464,6 +472,7 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
       )}
       {showPinModal && <CentralPinModal onClose={() => setShowPinModal(false)} />}
       {showNoticeModal && <NoticeBoardModal notices={teamNotices} authorName={senderName} now={now} onClose={() => setShowNoticeModal(false)} />}
+      {showFeedback && <FeedbackInboxModal onClose={() => setShowFeedback(false)} onChanged={() => void stationFeedback.refresh()} />}
       {interactTarget && (
         <InteractionModal
           contact={interactTarget}

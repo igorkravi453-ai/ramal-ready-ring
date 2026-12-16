@@ -18,8 +18,8 @@ export function residentInputError(contact: Pick<ResidentContact, "peer" | "name
   return "";
 }
 
-/** Private lookup; never persists resident information or PIN in browser storage. */
-export function useResidentContact(raw: string, pin: string): ResidentContact | null {
+/** Consulta somente o número exato da chamada; nunca lista a agenda nem guarda moradores/PIN no aparelho. */
+export function useResidentContact(raw: string): ResidentContact | null {
   const peer = residentPeer(raw);
   const [contact, setContact] = useState<ResidentContact | null>(null);
   useEffect(() => {
@@ -27,17 +27,11 @@ export function useResidentContact(raw: string, pin: string): ResidentContact | 
     setContact(null);
     if (peer) void (async () => {
       try {
-        if (!pin) {
-          const { data } = await supabase.auth.getSession();
-          if (!data.session) return;
-        }
-        const result = pin
-          ? await supabase.rpc("lookup_resident_contact", { p_pin: pin, p_peer: peer })
-          : await supabase.from("resident_contacts").select("peer,name,condo,apartment,updated_at").eq("peer", peer).limit(1);
+        const result = await supabase.rpc("identify_resident_contact", { p_peer: peer });
         if (alive && !result.error) setContact(result.data?.[0] ?? null);
       } catch { /* Calls keep working when directory access is unavailable. */ }
     })();
     return () => { alive = false; };
-  }, [peer, pin]);
+  }, [peer]);
   return contact?.peer === peer ? contact : null;
 }

@@ -178,6 +178,43 @@ export type Database = {
         }
         Relationships: []
       }
+      softphone_feedback: {
+        Row: {
+          app_version: string
+          created_at: string
+          ext: string
+          id: string
+          kind: string
+          message: string
+          operator_name: string
+          read_at: string | null
+          status: string
+        }
+        ComputedFields: never
+        Insert: {
+          app_version?: string
+          created_at?: string
+          ext: string
+          id?: string
+          kind: string
+          message: string
+          operator_name?: string
+          read_at?: string | null
+          status?: string
+        }
+        Update: {
+          app_version?: string
+          created_at?: string
+          ext?: string
+          id?: string
+          kind?: string
+          message?: string
+          operator_name?: string
+          read_at?: string | null
+          status?: string
+        }
+        Relationships: []
+      }
       supervisor_alerts: {
         Row: {
           created_at: string
@@ -303,6 +340,16 @@ export type Database = {
           peer: string
         }[]
       }
+      identify_resident_contact: {
+        Args: { p_peer: string }
+        Returns: {
+          apartment: string
+          condo: string
+          name: string
+          peer: string
+          updated_at: string
+        }[]
+      }
       list_operator_presence: {
         Args: Record<PropertyKey, never>
         Returns: {
@@ -350,6 +397,20 @@ export type Database = {
           isSetofReturn: true
         }
       }
+      list_softphone_feedback: {
+        Args: { p_pin: string }
+        Returns: {
+          app_version: string
+          created_at: string
+          ext: string
+          id: string
+          kind: string
+          message: string
+          operator_name: string
+          read_at: string
+          status: string
+        }[]
+      }
       lookup_resident_contact: {
         Args: { p_peer: string; p_pin: string }
         Returns: {
@@ -365,6 +426,10 @@ export type Database = {
           isOneToOne: false
           isSetofReturn: true
         }
+      }
+      mark_softphone_feedback_read: {
+        Args: { p_id: string; p_pin: string }
+        Returns: boolean
       }
       save_resident_contact: {
         Args: {
@@ -387,6 +452,20 @@ export type Database = {
           isOneToOne: true
           isSetofReturn: false
         }
+      }
+      submit_softphone_feedback: {
+        Args: {
+          p_app_version: string
+          p_ext: string
+          p_kind: string
+          p_message: string
+          p_operator_name: string
+        }
+        Returns: string
+      }
+      unread_softphone_feedback_count: {
+        Args: Record<PropertyKey, never>
+        Returns: number
       }
       verify_team_pin: { Args: { p_pin: string }; Returns: boolean }
     }

@@ -5,13 +5,12 @@ import { INTERACTION_MAX_PAYLOAD, sendOperatorInteraction } from "@/lib/interact
 import type { LastContact } from "@/lib/cloud-extras";
 import { deactivateTeamNotice, NOTICE_MAX_CONDO_ID, NOTICE_MAX_MESSAGE, publishTeamNotice, type TeamNotice } from "@/lib/team-board";
 
-/** Painel simplificado do operador: último atendimento, mural da gerência e recado livre para colegas. */
+/** Painel do operador focado no último atendimento e nos recados entre colegas. */
 export function OperatorPanelModal({
   ownExt,
   ownName,
   cloudItems,
   aliases,
-  notices,
   messagingEnabled,
   lastContact,
   activePeer,
@@ -24,7 +23,6 @@ export function OperatorPanelModal({
   ownName: string;
   cloudItems: Record<string, CloudPresence>;
   aliases: Record<string, string>;
-  notices: TeamNotice[];
   messagingEnabled: boolean;
   lastContact: LastContact | null;
   activePeer: string;
@@ -107,33 +105,6 @@ export function OperatorPanelModal({
             <p className="mt-1 text-[11px] text-muted-foreground">
               {activePeer ? "Nenhum atendimento anterior registrado para este número." : "Ao atender ou digitar um ramal/apto, aparece aqui quem falou por último."}
             </p>
-          )}
-        </section>
-
-        <section className="space-y-1.5">
-          <p className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-            <Megaphone size={11} /> Mural da gerência ({notices.length})
-          </p>
-          {notices.length === 0 ? (
-            <p className="rounded-xl border border-border bg-secondary/30 px-2.5 py-2 text-[11px] text-muted-foreground">
-              Nenhum aviso ativo no mural.
-            </p>
-          ) : (
-            <ul className="max-h-32 space-y-1.5 overflow-y-auto">
-              {notices.map((n) => (
-                <li key={n.id} className="rounded-xl border border-warning/40 bg-warning/10 px-2.5 py-2">
-                  <div className="flex items-center justify-between gap-1 text-[10px]">
-                    {n.condoId ? (
-                      <span className="rounded bg-warning/25 px-1.5 py-0.5 font-semibold text-warning">Cond. {n.condoId}</span>
-                    ) : (
-                      <span className="font-semibold text-warning">Aviso geral</span>
-                    )}
-                    <span className="text-muted-foreground">{n.authorName} · {formatRelativeAge(now - n.createdAt)}</span>
-                  </div>
-                  <p className="mt-1 text-xs leading-snug text-foreground">{n.message}</p>
-                </li>
-              ))}
-            </ul>
           )}
         </section>
 

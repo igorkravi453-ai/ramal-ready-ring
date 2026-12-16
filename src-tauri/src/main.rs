@@ -27,8 +27,15 @@ fn sip_register(app: AppHandle, s: State<App>, server: String, user: String, log
     Ok(())
 }
 #[tauri::command]
-fn sip_unregister(s: State<App>) {
-    if let Some(e) = s.engine.lock().unwrap().take() { e.stop(); }
+async fn sip_unregister(s: State<'_, App>) -> Result<bool, String> {
+    let engine = s.engine.lock().unwrap().take();
+    if let Some(e) = engine {
+        tauri::async_runtime::spawn_blocking(move || e.stop())
+            .await
+            .map_err(|e| format!("Falha ao aguardar o desregistro: {e}"))
+    } else {
+        Ok(true)
+    }
 }
 #[tauri::command]
 fn sip_call(s: State<App>, target: String) -> Result<String, String> { eng(&s)?.call(&target, false) }
@@ -46,7 +53,12 @@ fn sip_dtmf(s: State<App>, digit: String, call_id: Option<String>) -> Result<(),
     Ok(())
 }
 #[tauri::command]
-fn sip_service(s: State<App>, code: String) -> Result<(), String> { eng(&s)?.service_code(&code) }
+async fn sip_service(s: State<'_, App>, code: String) -> Result<(), String> {
+    let engine = eng(&s)?;
+    tauri::async_runtime::spawn_blocking(move || engine.service_code(&code))
+        .await
+        .map_err(|e| format!("Falha ao aguardar o Issabel: {e}"))?
+}
 #[tauri::command]
 fn sip_set_dnd(s: State<App>, enabled: bool) { if let Ok(e) = eng(&s) { e.set_dnd(enabled); } }
 #[tauri::command]

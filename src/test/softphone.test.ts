@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { checkPin, parsePresence, settlePresence, pinChangeError, centralPinInputError, trafficLight, classifyDialKey, isEditableElement, DND_NOTIFY_GRACE_MS, EMERGENCY_CODE, PIN_MAX_ATTEMPTS, PIN_LOCKOUT_MS, INTERVAL_DURATION_MS, intervalStatus, formatIntervalStatus, formatDndReasonStatus, isIntervalDndReason, isPinLocked, pinLockRemainingMs, recordPinFailure, resetPinGuard } from "@/lib/softphone";
-import { formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, formatRelativeAge, freshCloud, resolveStationPresence, cloudFromRpc, cloudFromRealtime, mergeContactsWithCloud, orderContacts, moveStation, reorderStation, isPhysicalDndReason, findAwayOperators, buildShiftRanking, sanitizeDialPaste, callDurationAlert, matchCondoNotice, LONG_CALL_WARN_MS, LONG_CALL_CRIT_MS, HISTORY_LIMIT, CLOUD_TTL_MS, DND_OFF_CODE, type HistoryEntry, type CloudPresence } from "@/lib/softphone";
+import { formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, formatRelativeAge, freshCloud, resolveStationPresence, cloudFromRpc, cloudFromRealtime, mergeContactsWithCloud, orderContacts, moveStation, reorderStation, isPhysicalDndReason, findAwayOperators, buildShiftRanking, sanitizeDialPaste, callDurationAlert, matchCondoNotice, LONG_CALL_WARN_MS, LONG_CALL_CRIT_MS, HISTORY_LIMIT, CLOUD_TTL_MS, CLOUD_AUTO_RECORD_RETENTION_MS, DND_OFF_CODE, type HistoryEntry, type CloudPresence } from "@/lib/softphone";
 import { parseInteraction, interactionSummary, QUICK_MESSAGES, QUICK_REACTIONS, INTERACTION_MAX_PAYLOAD } from "@/lib/interactions";
 import { isNoticeVisible, parseTeamNotice } from "@/lib/team-board";
 import { spyListenCode, classifyRingKind, formatSipFailure } from "@/lib/softphone";
@@ -225,6 +225,19 @@ describe("status offline definitivo e posições fixas das estações", () => {
   it("usa o BLF quando o ramal nunca reportou na nuvem", () => {
     expect(resolveStationPresence(undefined, "busy", 5_000)).toBe("busy");
     expect(resolveStationPresence(undefined, undefined, 5_000)).toBe("unknown");
+  });
+  it("nunca reativa pelo BLF uma estação que encerrou o plantão explicitamente", () => {
+    const ended = { ...offlineCloud, explicitOffline: true };
+    expect(resolveStationPresence(ended, "idle", 5_000)).toBe("offline");
+    expect(resolveStationPresence(ended, "busy", 5_000 + CLOUD_TTL_MS + 60_000)).toBe("offline");
+    expect(resolveStationPresence(ended, "idle", 5_000 + CLOUD_AUTO_RECORD_RETENTION_MS)).toBe("idle");
+  });
+  it("oculta somente registros automáticos com mais de 24 horas e preserva contatos reais", () => {
+    const now = 100_000 + CLOUD_AUTO_RECORD_RETENTION_MS;
+    const cloud = { "2001": { ...offlineCloud, ext: "2001", receivedAt: 100_000 } };
+    expect(mergeContactsWithCloud([], cloud, now)).toEqual([]);
+    const manual = [{ id: "station-01", name: "Estação 01", ext: "2001", blf: true }];
+    expect(mergeContactsWithCloud(manual, cloud, now)).toEqual(manual);
   });
   it("mantém ordem fixa definida pelo supervisor e permite mover ou arrastar", () => {
     const list = [

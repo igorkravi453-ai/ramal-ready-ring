@@ -275,6 +275,7 @@ export function formatRelativeAge(ageMs: number): string {
 export const APP_VERSION = "0.8.7";
 export const CLOUD_HEARTBEAT_MS = 20_000;
 export const CLOUD_TTL_MS = 50_000;
+export const CLOUD_AUTO_RECORD_RETENTION_MS = 24 * 60 * 60_000;
 const PRESENCE_STATES: readonly Presence[] = ["unknown", "offline", "idle", "ringing", "busy", "dnd"];
 
 export type CloudPresence = {
@@ -287,6 +288,8 @@ export type CloudPresence = {
   callsAnswered: number;
   since: number;
   receivedAt: number;
+  /** Offline confirmado pelo plantão; por 24 h não volta ao BLF. Depois, só contatos manuais usam esse fallback. */
+  explicitOffline?: boolean;
 };
 
 export function freshCloud(item: CloudPresence | undefined, now: number): boolean {
@@ -296,12 +299,14 @@ export function freshCloud(item: CloudPresence | undefined, now: number): boolea
 }
 
 /**
- * A nuvem tem prioridade absoluta para estações que reportam plantão:
- * se encerrou o plantão ou parou de enviar heartbeat, fica offline sem voltar para "idle" do BLF.
+ * A nuvem tem prioridade durante o plantão e após um encerramento recente.
+ * Sem heartbeat ou depois da retenção de registros antigos, um contato manual pode usar BLF.
  */
 export function resolveStationPresence(cloudItem: CloudPresence | undefined, blf: Presence | undefined, now: number): Presence {
+  // Encerrar plantão é uma decisão explícita: o BLF não pode reativar o cartão.
+  if (cloudItem?.explicitOffline && now - cloudItem.receivedAt < CLOUD_AUTO_RECORD_RETENTION_MS) return "offline";
   if (cloudItem && freshCloud(cloudItem, now)) return cloudItem.state;
-  // Sem sinal recente da nuvem: usa o status do Issabel (BLF) automaticamente.
+  // Sem encerramento explícito e sem heartbeat: usa o status do Issabel (BLF).
   if (blf && blf !== "unknown") return blf;
   return cloudItem ? "offline" : "unknown";
 }
@@ -330,6 +335,7 @@ export function cloudFromRpc(rows: unknown, now: number): Record<string, CloudPr
       callsAnswered: resolvedState !== "offline" && typeof o["calls_answered"] === "number" ? Math.max(0, o["calls_answered"]) : 0,
       since: now - stateAgeMs,
       receivedAt: now - ageMs,
+      explicitOffline: state === "offline",
     };
   }
   return out;
@@ -355,6 +361,7 @@ export function cloudFromRealtime(row: unknown, now: number): CloudPresence | nu
     callsAnswered: state !== "offline" && typeof o["calls_answered"] === "number" ? Math.max(0, o["calls_answered"]) : 0,
     since: now - stateAgeMs,
     receivedAt: now,
+    explicitOffline: state === "offline",
   };
 }
 
@@ -394,10 +401,12 @@ export function buildShiftRanking(
 export type AuditContact = { id: string; name: string; ext: string; blf: boolean; auto?: boolean };
 
 /** Une os contatos salvos pelo supervisor com todas as estações ativas na nuvem (zero cadastro manual). */
-export function mergeContactsWithCloud(contacts: AuditContact[], cloud: Record<string, CloudPresence>, _now?: number): AuditContact[] {
+export function mergeContactsWithCloud(contacts: AuditContact[], cloud: Record<string, CloudPresence>, now = Date.now()): AuditContact[] {
   const seen = new Set(contacts.map((c) => c.ext));
   const extras: AuditContact[] = [];
   for (const item of Object.values(cloud)) {
+    // Registros automáticos antigos não viram cartões fantasmas; um novo heartbeat os restaura.
+    if (Math.max(0, now - item.receivedAt) >= CLOUD_AUTO_RECORD_RETENTION_MS) continue;
     if (seen.has(item.ext)) continue;
     seen.add(item.ext);
     extras.push({ id: `cloud-${item.ext}`, name: item.name || item.ext, ext: item.ext, blf: true, auto: true });

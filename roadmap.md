@@ -64,5 +64,14 @@
 - [x] Histórico com linhas compactas e rediscagem discreta; busca e tamanho mínimo 260×440 verificados no navegador sem overflow.
 - [x] Agenda compartilhada protegida: busca paginada, cadastro/edição/exclusão por PIN e acesso dentro do Histórico, sem novo ícone no cabeçalho.
 - [x] Identificação por ramal no telefone e janela flutuante para sessões autorizadas; não altera o destino da chamada.
-- [ ] Identificação automática para todas as estações sem PIN/login — aguarda canal privado na VM Linux; não publicar nomes e apartamentos para visitantes anônimos.
+- [x] Identificação automática para todas as estações sem PIN/login: consulta somente pelo número exato da chamada; lista completa e alterações continuam protegidas pelo PIN da supervisão.
 - [x] Toque tradicional repetido e janela de atendimento com AA desligado; abertura, atender/recusar e fim verificados com eventos nativos simulados. Validação de som/janela reais aguarda Windows e Issabel.
+
+## Pacote de correções e feedback
+- [x] Encerrar plantão recusa novas chamadas imediatamente, confirma *78 quando necessário, aguarda desregistro SIP autenticado e mantém offline; próximo plantão remove com *79 somente o DND automático.
+- [x] Identificação de morador por número exato em todas as estações, sem PIN; agenda completa e edições continuam protegidas.
+- [x] Botão “!” translúcido no rodapé para melhoria/problema com operador, ramal e versão automáticos.
+- [x] Aba Feedbacks no monitoramento com bolinha ao vivo, consulta por PIN e marcar como lido.
+- [x] Painel do Operador sem Mural duplicado, mantendo último atendimento e recados.
+- [x] Registros automáticos com mais de 24 horas deixam de virar cartões fantasmas; contatos reais/manuais são preservados e voltam ao BLF quando o registro antigo expira. Ramais descobertos pela nuvem também entram na inscrição BLF.
+- Verificação: 116 testes do aplicativo e 16 testes do motor SIP/áudio passaram; tipos e build OK; telefone 260×440, formulário, aba/PIN e RPCs reais verificados no navegador. O comportamento com Issabel real e a janela .exe continuam na validação Windows acima.

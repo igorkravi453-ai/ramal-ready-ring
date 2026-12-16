@@ -85,6 +85,13 @@
       "when": 1797337259694,
       "tag": "0011_restrict_resident_direct_access",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797419881367,
+      "tag": "0012_feedback_and_resident_identity",
+      "breakpoints": true
     }
   ]
 }

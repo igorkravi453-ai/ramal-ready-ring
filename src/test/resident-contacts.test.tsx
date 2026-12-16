@@ -1,8 +1,8 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-const mock = vi.hoisted(() => ({ rpc: vi.fn(), session: vi.fn() }));
-vi.mock("@/integrations/supabase/client", () => ({ supabase: { rpc: mock.rpc, auth: { getSession: mock.session } } }));
+const mock = vi.hoisted(() => ({ rpc: vi.fn() }));
+vi.mock("@/integrations/supabase/client", () => ({ supabase: { rpc: mock.rpc } }));
 import { residentInputError, residentLabel, residentPeer, useResidentContact } from "@/lib/resident-contacts";
 import { ResidentDirectory } from "@/components/resident-directory";
 const patricia = { peer: "180702", name: "Patrícia", condo: "Nowall", apartment: "702", updated_at: "2026-12-15T12:00:00Z" };
@@ -16,17 +16,17 @@ describe("agenda de moradores", () => {
     expect(residentInputError({ ...patricia, peer: "*78" })).not.toBe("");
     expect(residentInputError({ ...patricia, name: " " })).not.toBe("");
   });
-  it("não consulta nomes sem autorização", async () => {
-    mock.session.mockResolvedValue({ data: { session: null } });
-    const hook = renderHook(() => useResidentContact("180702", ""));
-    await waitFor(() => expect(mock.session).toHaveBeenCalled());
-    expect(mock.rpc).not.toHaveBeenCalled();
-    expect(hook.result.current).toBeNull();
+  it("identifica automaticamente somente o número exato, sem PIN nem acesso à lista", async () => {
+    mock.rpc.mockResolvedValue({ data: [patricia], error: null });
+    const hook = renderHook(() => useResidentContact("180702"));
+    await waitFor(() => expect(hook.result.current?.name).toBe("Patrícia"));
+    expect(mock.rpc).toHaveBeenCalledWith("identify_resident_contact", { p_peer: "180702" });
+    expect(mock.rpc).not.toHaveBeenCalledWith("list_resident_contacts", expect.anything());
   });
   it("não mostra o morador anterior enquanto consulta outro ramal", async () => {
     let finish: (value: unknown) => void = () => {};
     mock.rpc.mockResolvedValueOnce({ data: [patricia], error: null }).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
-    const hook = renderHook(({ peer }) => useResidentContact(peer, "test-pin"), { initialProps: { peer: "180702" } });
+    const hook = renderHook(({ peer }) => useResidentContact(peer), { initialProps: { peer: "180702" } });
     await waitFor(() => expect(hook.result.current?.name).toBe("Patrícia"));
     hook.rerender({ peer: "180703" });
     expect(hook.result.current).toBeNull();
