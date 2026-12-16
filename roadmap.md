@@ -74,4 +74,4 @@
 - [x] Aba Feedbacks no monitoramento com bolinha ao vivo, consulta por PIN e marcar como lido.
 - [x] Painel do Operador sem Mural duplicado, mantendo último atendimento e recados.
 - [x] Registros automáticos com mais de 24 horas deixam de virar cartões fantasmas; contatos reais/manuais são preservados e voltam ao BLF quando o registro antigo expira. Ramais descobertos pela nuvem também entram na inscrição BLF.
-- Verificação: 116 testes do aplicativo e 16 testes do motor SIP/áudio passaram; tipos e build OK; telefone 260×440, formulário, aba/PIN e RPCs reais verificados no navegador. O comportamento com Issabel real e a janela .exe continuam na validação Windows acima.
+- Verificação: 116 testes do aplicativo e 17 testes do motor SIP/áudio passaram; tipos e build OK; telefone 260×440, formulário, aba/PIN e RPCs reais verificados no navegador. O comportamento com Issabel real e a janela .exe continuam na validação Windows acima.
