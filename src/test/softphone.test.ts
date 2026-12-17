@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { checkPin, parsePresence, settlePresence, pinChangeError, centralPinInputError, trafficLight, classifyDialKey, isEditableElement, DND_NOTIFY_GRACE_MS, EMERGENCY_CODE, PIN_MAX_ATTEMPTS, PIN_LOCKOUT_MS, INTERVAL_DURATION_MS, intervalStatus, formatIntervalStatus, formatDndReasonStatus, isIntervalDndReason, isPinLocked, pinLockRemainingMs, recordPinFailure, resetPinGuard } from "@/lib/softphone";
-import { formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, formatRelativeAge, freshCloud, resolveStationPresence, cloudFromRpc, cloudFromRealtime, mergeContactsWithCloud, orderContacts, moveStation, reorderStation, isPhysicalDndReason, findAwayOperators, buildShiftRanking, sanitizeDialPaste, callDurationAlert, matchCondoNotice, LONG_CALL_WARN_MS, LONG_CALL_CRIT_MS, HISTORY_LIMIT, CLOUD_TTL_MS, CLOUD_AUTO_RECORD_RETENTION_MS, DND_OFF_CODE, type HistoryEntry, type CloudPresence } from "@/lib/softphone";
+import { formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, formatRelativeAge, freshCloud, resolveStationPresence, resolveStationSince, cloudLivenessKey, cloudFromRpc, cloudFromRealtime, mergeContactsWithCloud, orderContacts, moveStation, reorderStation, isPhysicalDndReason, findAwayOperators, buildShiftRanking, sanitizeDialPaste, callDurationAlert, matchCondoNotice, LONG_CALL_WARN_MS, LONG_CALL_CRIT_MS, HISTORY_LIMIT, CLOUD_TTL_MS, CLOUD_AUTO_RECORD_RETENTION_MS, DND_OFF_CODE, type HistoryEntry, type CloudPresence } from "@/lib/softphone";
 import { parseInteraction, interactionSummary, QUICK_MESSAGES, QUICK_REACTIONS, INTERACTION_MAX_PAYLOAD } from "@/lib/interactions";
 import { isNoticeVisible, parseTeamNotice } from "@/lib/team-board";
 import { spyListenCode, classifyRingKind, formatSipFailure } from "@/lib/softphone";
@@ -406,5 +406,47 @@ describe("recursos Issabel v0.8.0: motivos SIP, escuta 555, SOS de ligação e t
     expect(classifyRingKind("Cond 180 (180402)")).toBe("external");
     expect(classifyRingKind("11987654321")).toBe("external");
     expect(classifyRingKind("Desconhecido")).toBe("external");
+  });
+});
+
+describe("cronômetro do cartão segue a fonte do status", () => {
+  const HOUR = 60 * 60_000;
+  const now = 100 * HOUR;
+  // Softphone fechado ontem em DND, sem encerrar plantão (caso da estação 2100).
+  const yesterday: CloudPresence = { ext: "2100", name: "matheus", state: "dnd", reason: "Atendimento", aa: false, activeCalls: 0, callsAnswered: 16, since: now - 14 * HOUR, receivedAt: now - 13 * HOUR, explicitOffline: false };
+  it("ligação informada pelo Issabel usa o início real, não o registro antigo da nuvem", () => {
+    const callStart = now - 2 * 60_000;
+    expect(resolveStationPresence(yesterday, "busy", now)).toBe("busy");
+    expect(resolveStationSince(yesterday, "busy", callStart, now)).toBe(callStart);
+    expect(callDurationAlert(now - resolveStationSince(yesterday, "busy", callStart, now)!)).toBe("normal");
+  });
+  it("sem horário do Issabel não mostra duração herdada", () => {
+    expect(resolveStationSince(yesterday, "busy", undefined, now)).toBeUndefined();
+  });
+  it("plantão ativo no softphone usa o relógio da nuvem", () => {
+    const live = { ...yesterday, state: "busy" as const, since: now - 90_000, receivedAt: now - 5_000 };
+    expect(resolveStationSince(live, "idle", now - 9 * HOUR, now)).toBe(now - 90_000);
+  });
+  it("sem softphone e sem Issabel conta desde o último sinal", () => {
+    expect(resolveStationSince(yesterday, undefined, undefined, now)).toBe(yesterday.receivedAt);
+    expect(resolveStationSince(yesterday, "unknown", now - 1_000, now)).toBe(yesterday.receivedAt);
+  });
+  it("plantão encerrado mantém o horário do encerramento durante a retenção", () => {
+    const ended = { ...yesterday, state: "offline" as const, since: now - 3 * HOUR, receivedAt: now - 3 * HOUR, explicitOffline: true };
+    expect(resolveStationSince(ended, "busy", now - 60_000, now)).toBe(now - 3 * HOUR);
+  });
+  it("ramal só do Issabel mantém o próprio horário", () => {
+    expect(resolveStationSince(undefined, "busy", now - 30_000, now)).toBe(now - 30_000);
+  });
+  it("linha antiga do servidor vira desconectado desde o último sinal", () => {
+    const parsed = cloudFromRpc([{ ext: "2100", operator_name: "matheus", state: "dnd", dnd_reason: "Atendimento", aa_enabled: false, active_calls: 0, calls_answered: 16, age_ms: 13 * HOUR, state_age_ms: 14 * HOUR }], now);
+    expect(parsed["2100"]?.state).toBe("offline");
+    expect(parsed["2100"]?.since).toBe(now - 13 * HOUR);
+  });
+  it("a chave de republicação muda quando o heartbeat expira", () => {
+    const live = { "2100": { ...yesterday, receivedAt: now } };
+    const before = cloudLivenessKey(live, now + CLOUD_TTL_MS - 1);
+    expect(cloudLivenessKey(live, now + 1_000)).toBe(before);
+    expect(cloudLivenessKey(live, now + CLOUD_TTL_MS)).not.toBe(before);
   });
 });

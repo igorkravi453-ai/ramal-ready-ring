@@ -272,7 +272,7 @@ export function formatRelativeAge(ageMs: number): string {
 }
 
 /** Auditoria ao vivo via Lovable Cloud (HTTPS / Realtime). */
-export const APP_VERSION = "0.8.7";
+export const APP_VERSION = "0.8.8";
 export const CLOUD_HEARTBEAT_MS = 20_000;
 export const CLOUD_TTL_MS = 50_000;
 export const CLOUD_AUTO_RECORD_RETENTION_MS = 24 * 60 * 60_000;
@@ -311,6 +311,35 @@ export function resolveStationPresence(cloudItem: CloudPresence | undefined, blf
   return cloudItem ? "offline" : "unknown";
 }
 
+/**
+ * Início do estado exibido no cartão: usa sempre a mesma fonte escolhida por resolveStationPresence.
+ * Um registro antigo da nuvem nunca pode datar uma ligação informada agora pelo Issabel (BLF).
+ */
+export function resolveStationSince(
+  cloudItem: CloudPresence | undefined,
+  blf: Presence | undefined,
+  blfSince: number | undefined,
+  now: number,
+): number | undefined {
+  if (!cloudItem) return blfSince;
+  if (cloudItem.explicitOffline && now - cloudItem.receivedAt < CLOUD_AUTO_RECORD_RETENTION_MS) return cloudItem.since;
+  if (freshCloud(cloudItem, now)) return cloudItem.since;
+  if (blf && blf !== "unknown") return blfSince;
+  // Sem softphone e sem Issabel: o cartão fica desconectado desde o último sinal recebido.
+  return cloudItem.receivedAt;
+}
+
+/**
+ * Muda somente quando alguma estação cruza o prazo do heartbeat ou da retenção,
+ * para a janela de monitoramento ser republicada mesmo sem um novo evento.
+ */
+export function cloudLivenessKey(cloud: Record<string, CloudPresence>, now: number): string {
+  return Object.values(cloud)
+    .map((item) => `${item.ext}:${freshCloud(item, now) ? 1 : 0}${Math.max(0, now - item.receivedAt) < CLOUD_AUTO_RECORD_RETENTION_MS ? 1 : 0}`)
+    .sort()
+    .join(",");
+}
+
 /** Converte linhas do RPC list_operator_presence; usa idades calculadas no servidor para evitar diferença de relógio entre PCs. */
 export function cloudFromRpc(rows: unknown, now: number): Record<string, CloudPresence> {
   const out: Record<string, CloudPresence> = {};
@@ -333,7 +362,8 @@ export function cloudFromRpc(rows: unknown, now: number): Record<string, CloudPr
       aa: typeof o["aa_enabled"] === "boolean" ? o["aa_enabled"] : true,
       activeCalls: (resolvedState === "busy" || resolvedState === "dnd") && typeof o["active_calls"] === "number" ? o["active_calls"] : 0,
       callsAnswered: resolvedState !== "offline" && typeof o["calls_answered"] === "number" ? Math.max(0, o["calls_answered"]) : 0,
-      since: now - stateAgeMs,
+      // Sem heartbeat, o estado antigo acabou no último sinal: não herda o horário de ontem.
+      since: stale && state !== "offline" ? now - ageMs : now - stateAgeMs,
       receivedAt: now - ageMs,
       explicitOffline: state === "offline",
     };

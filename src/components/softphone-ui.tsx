@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2, X, Minus, Square, MessageSquare, MessageSquareOff, MessageSquareText, Megaphone, ArrowUpDown, Pencil, KeyRound, AlertTriangle, Check, Headphones, GripVertical, LifeBuoy, SkipForward } from "lucide-react";
-import { callDurationAlert, formatDndReasonStatus, formatDuration, freshCloud, intervalStatus, isEditableElement, isIntervalDndReason, isPhysicalDndReason, mergeContactsWithCloud, orderContacts, reorderStation, resolveStationPresence, spyListenCode, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
+import { callDurationAlert, formatDndReasonStatus, formatDuration, freshCloud, intervalStatus, isEditableElement, isIntervalDndReason, isPhysicalDndReason, mergeContactsWithCloud, orderContacts, reorderStation, resolveStationPresence, resolveStationSince, spyListenCode, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
 import { useCloudPresenceMonitor } from "@/lib/cloud-presence";
 import { useSupervisorAlerts } from "@/lib/cloud-extras";
 import { useSupervisorInteractions } from "@/lib/interactions";
@@ -548,7 +548,8 @@ export function MonitorView() {
     for (const item of Object.values(cloud.items)) {
       const online = freshCloud(item, now);
       pres[item.ext] = resolveStationPresence(item, undefined, now);
-      presSince[item.ext] = item.since;
+      const since = resolveStationSince(item, undefined, undefined, now);
+      if (since != null) presSince[item.ext] = since;
       if (online && item.state === "dnd" && item.reason) dndReasons[item.ext] = item.reason;
       if (online) aa[item.ext] = item.aa;
       if (online && item.activeCalls > 0) activeCalls[item.ext] = item.activeCalls;

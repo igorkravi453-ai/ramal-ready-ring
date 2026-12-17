@@ -11,7 +11,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { Phone, PhoneOff, PhoneForwarded, LifeBuoy, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, ShieldCheck, PanelRightClose, PanelRightOpen, LogOut, Power, Plus, Pause, Play, Siren, Bell, Pin, History as HistoryIcon, ArrowDownLeft, ArrowUpRight, Search, X, KeyRound, ExternalLink, PictureInPicture2, Users, AlertTriangle } from "lucide-react";
 import { z } from "zod";
-import { APP_VERSION, parsePresence, settlePresence, DND_ON_CODE, DND_OFF_CODE, DND_REASONS, EMERGENCY_CODE, SPY_LISTEN_CODE, classifyRingKind, formatSipFailure, formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, freshCloud, resolveStationPresence, mergeContactsWithCloud, classifyDialKey, isEditableElement, isPhysicalDndReason, isIntervalDndReason, intervalStatus, formatDndReasonStatus, findAwayOperators, buildShiftRanking, sanitizeDialPaste, matchCondoNotice, HISTORY_LIMIT, PIN_MAX_ATTEMPTS, isPinLocked, pinLockRemainingMs, recordPinFailure, resetPinGuard, type HistoryEntry, type PinGuardState, type Presence, type SipFailureInfo } from "@/lib/softphone";
+import { APP_VERSION, parsePresence, settlePresence, DND_ON_CODE, DND_OFF_CODE, DND_REASONS, EMERGENCY_CODE, SPY_LISTEN_CODE, classifyRingKind, formatSipFailure, formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, freshCloud, resolveStationPresence, resolveStationSince, cloudLivenessKey, mergeContactsWithCloud, classifyDialKey, isEditableElement, isPhysicalDndReason, isIntervalDndReason, intervalStatus, formatDndReasonStatus, findAwayOperators, buildShiftRanking, sanitizeDialPaste, matchCondoNotice, HISTORY_LIMIT, PIN_MAX_ATTEMPTS, isPinLocked, pinLockRemainingMs, recordPinFailure, resetPinGuard, type HistoryEntry, type PinGuardState, type Presence, type SipFailureInfo } from "@/lib/softphone";
 import { publishOperatorPresence, useCloudPresenceMonitor, useCloudPresencePublisher } from "@/lib/cloud-presence";
 import { verifyCentralPin, reportAaDisabled, reportSosCall, recordLastContact, useLastContact } from "@/lib/cloud-extras";
 import { acknowledgeInteraction, useOperatorInteractions, type OperatorInteraction } from "@/lib/interactions";
@@ -549,7 +549,9 @@ function Softphone() {
   for (const item of Object.values(cloudMonitor.items)) {
     const online = freshCloud(item, now);
     mergedPres[item.ext] = resolveStationPresence(item, pres[item.ext], now);
-    mergedSince[item.ext] = item.since;
+    // O cronômetro segue a mesma fonte do status: nuvem só com plantão ativo, senão o horário real do Issabel.
+    const since = resolveStationSince(item, pres[item.ext], presSince[item.ext], now);
+    if (since == null) delete mergedSince[item.ext]; else mergedSince[item.ext] = since;
     if (online && item.state === "dnd" && item.reason) mergedReasons[item.ext] = item.reason;
     if (online) mergedAa[item.ext] = item.aa;
     if (online && item.activeCalls > 0) mergedActiveCalls[item.ext] = item.activeCalls;
@@ -567,7 +569,9 @@ function Softphone() {
   monRef.current = { contacts: mergedContacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, aa: mergedAa, activeCalls: mergedActiveCalls, callsAnswered: mergedCallsAnswered, stationOrder, stationAliases, cloudLive: cloudMonitor.live, senderExt: ownExt, senderName, registered: reg === "registered", spyActive, semaforo, onTop };
   const dialRef = useRef<(ext: string) => void>(() => {});
   dialRef.current = (ext) => { if (reg === "registered" && calls.length < 4) call(ext); };
-  useEffect(() => { if (native && supervisor) nEmit("monitor-state", monRef.current); }, [native, supervisor, contacts, stationOrder, stationAliases, pres, presSince, reg, spyActive, semaforo, onTop, cloudMonitor.items, cloudMonitor.live, dnd, dndReason, autoAnswer, offDuty, operatorDisplayName, callsAnswered]);
+  // Republica também quando um heartbeat expira sem novo evento, para o cartão não ficar preso no último estado.
+  const cloudLiveness = cloudLivenessKey(cloudMonitor.items, now);
+  useEffect(() => { if (native && supervisor) nEmit("monitor-state", monRef.current); }, [native, supervisor, contacts, stationOrder, stationAliases, pres, presSince, reg, spyActive, semaforo, onTop, cloudMonitor.items, cloudMonitor.live, cloudLiveness, dnd, dndReason, autoAnswer, offDuty, operatorDisplayName, callsAnswered]);
 
   // Janela flutuante independente de chamadas (quando Modo chamada única está desmarcado).
   const onlineColleagues = buildShiftRanking(cloudMonitor.items, now, stationAliases)

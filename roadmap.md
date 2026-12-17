@@ -2,7 +2,8 @@
 
 - [x] Remover somente o registro de teste 14501 da presença; preservar 2001 e SAC, que são ramais reais.
 - [x] Exibir o tempo do DND Intervalo em faixa compacta própria, sem corte no monitoramento; verificado no navegador a 1280 e 250 px, incluindo tempo excedido. 94 testes passaram.
-- [ ] Investigar por que a estação real 2001 não envia presença atual; depende de verificar a versão, o plantão e a conexão da estação no Windows. Não excluir 2001 nem SAC como testes.
+- [x] v0.8.8: cronômetro dos cartões segue a fonte do status (Issabel quando o softphone está fechado), janela de monitoramento republica na expiração do heartbeat, lista de presença ignora registros sem sinal e os registros antigos de 2001, 2100 e 2000 foram apagados. 124 testes passaram.
+- [ ] Validar a v0.8.8 no Windows com o Issabel: estação atendendo pelo MicroSIP com softphone fechado deve mostrar o tempo real da ligação.
 
 - [x] PIN do app (1234 de fábrica) para configurações e atend. auto; troca com PIN atual + confirmação. Sem troca de senha do ramal.
 - [x] Monitoramento em janela separada (desktop).
