@@ -1,26 +1,36 @@
 import { describe, expect, it, vi } from "vitest";
-import { transitionQueueDnd } from "@/lib/queue-dnd";
+import { requiresQueuePause, transitionQueueDnd } from "@/lib/queue-dnd";
 
-describe("DND nativo sem códigos extras de fila", () => {
-  it("ativa somente *78, sem pausar a fila ou enviar toggle", async () => {
+describe("DND e pausa absoluta por motivo", () => {
+  it.each(["Água", "Alimentação", "Banheiro", "Descanso", "Intervalo"])("%s usa pausa e DND, depois DND e retorno", async (reason) => {
     const send = vi.fn(async (_code: string) => {});
+    expect(requiresQueuePause(reason)).toBe(true);
+    await transitionQueueDnd(true, send, requiresQueuePause(reason), true);
+    await transitionQueueDnd(false, send, true, true);
+    expect(send.mock.calls.map(([code]) => code)).toEqual(["*461", "*78", "*79", "*462"]);
+  });
+  it("Atendimento usa apenas DND nativo", async () => {
+    const send = vi.fn(async (_code: string) => {});
+    expect(requiresQueuePause("Atendimento")).toBe(false);
     await transitionQueueDnd(true, send);
-    expect(send.mock.calls.map(([code]) => code)).toEqual(["*78"]);
+    await transitionQueueDnd(false, send);
+    expect(send.mock.calls.map(([code]) => code)).toEqual(["*78", "*79"]);
   });
-  it("remove somente DND com *79; repetir não alterna a pausa da fila", async () => {
+  it("não envia comandos de fila sem confirmação da configuração", async () => {
     const send = vi.fn(async (_code: string) => {});
-    await transitionQueueDnd(false, send);
-    await transitionQueueDnd(false, send);
-    expect(send.mock.calls.map(([code]) => code)).toEqual(["*79", "*79"]);
+    await expect(transitionQueueDnd(true, send, true, false)).rejects.toThrow("sem alternância");
+    expect(send.mock.calls.map(([code]) => code)).toEqual(["*78"]);
+    send.mockClear();
+    await expect(transitionQueueDnd(false, send, true, false)).rejects.toThrow("permanece bloqueado");
+    expect(send).not.toHaveBeenCalled();
   });
-  it.each([true, false])("propaga recusa ou timeout sem tentar código alternativo (DND=%s)", async (next) => {
-    const send = vi.fn(async () => { throw new Error("timeout"); });
-    await expect(transitionQueueDnd(next, send)).rejects.toThrow("permanece bloqueado");
-    expect(send).toHaveBeenCalledTimes(1);
-  });
-  it("identifica *79 no aviso quando o retorno do DND é recusado", async () => {
-    const send = vi.fn(async () => { throw new Error("recusado"); });
-    await expect(transitionQueueDnd(false, send)).rejects.toThrow("*79");
-    expect(send).toHaveBeenCalledExactlyOnceWith("*79");
+  it.each(["*461", "*78", "*79", "*462"])("interrompe no código recusado %s e permite retry absoluto", async (failed) => {
+    const send = vi.fn(async (code: string) => { if (code === failed) throw new Error("timeout"); });
+    const next = failed === "*461" || failed === "*78";
+    await expect(transitionQueueDnd(next, send, true, true)).rejects.toThrow(failed);
+    expect(send.mock.calls.map(([code]) => code)).toEqual(next ? (failed === "*461" ? ["*461"] : ["*461", "*78"]) : (failed === "*79" ? ["*79"] : ["*79", "*462"]));
+    send.mockImplementation(async () => {});
+    await transitionQueueDnd(next, send, true, true);
+    expect(send.mock.calls.slice(-2).map(([code]) => code)).toEqual(next ? ["*461", "*78"] : ["*79", "*462"]);
   });
 });

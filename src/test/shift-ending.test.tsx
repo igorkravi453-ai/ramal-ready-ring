@@ -54,6 +54,7 @@ beforeEach(() => {
   localStorage.setItem("sipcfg", JSON.stringify({ user: "2000", domain: "example.invalid", login: "2000", password: "", ws: "" }));
   localStorage.setItem("operatorName", "Betânia");
   sessionStorage.setItem("shiftActive", "1");
+  localStorage.setItem("queueCommandsConfirmed", "1");
 });
 
 afterEach(() => {
@@ -87,7 +88,7 @@ describe("encerramento e retomada do plantão", () => {
     expect(dndIndex).toBeGreaterThanOrEqual(0);
     expect(serviceIndex).toBeGreaterThan(dndIndex);
     expect(unregisterIndex).toBeGreaterThan(serviceIndex);
-    expect(commands.filter((call) => call.command === "sip_service").map((call) => call.args?.["code"])).toEqual(["*78"]);
+    expect(commands.filter((call) => call.command === "sip_service").map((call) => call.args?.["code"])).toEqual(["*461", "*78"]);
     expect(mock.publish).toHaveBeenCalledWith(expect.objectContaining({ ext: "2000", state: "offline", callsAnswered: 0 }));
     expect(localStorage.getItem("shiftDnd")).toBe("1");
     expect(sessionStorage.getItem("shiftActive")).toBeNull();
@@ -98,7 +99,7 @@ describe("encerramento e retomada do plantão", () => {
     await act(async () => { mock.handlers.get("sip-reg")?.({ state: "registered" }); });
     await waitFor(() => expect(mock.invoke).toHaveBeenCalledWith("sip_service", { code: "*79" }));
     expect(localStorage.getItem("shiftDnd")).toBeNull();
-    expect(mock.invoke.mock.calls.filter((call) => call[0] === "sip_service").map((call) => call[1]?.code)).toEqual(["*78", "*79"]);
+    expect(mock.invoke.mock.calls.filter((call) => call[0] === "sip_service").map((call) => call[1]?.code)).toEqual(["*461", "*78", "*79", "*462"]);
   });
 
   it("encerre localmente e mostra aviso quando o Issabel não confirma *78", async () => {
@@ -185,4 +186,86 @@ it("bloqueia fechar quando há chamada em andamento", async () => {
   await screen.findByText("Há chamada em andamento. Termine o atendimento antes de fechar.");
   expect(screen.getByRole("button", { name: "Salvar e fechar" })).toBeDisabled();
   expect(mock.close).not.toHaveBeenCalled();
+});
+
+function serviceCodes() {
+  return mock.invoke.mock.calls.filter((call) => call[0] === "sip_service").map((call) => call[1]?.code);
+}
+
+it.each(["Água", "Alimentação", "Banheiro", "Descanso", "Intervalo"])("pausa %s e retorna sem esquecer a fila", async (reason) => {
+  await renderRegisteredStation();
+  fireEvent.click(screen.getByRole("button", { name: "DND OFF" }));
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${reason} `) }));
+  await waitFor(() => expect(serviceCodes()).toEqual(["*461", "*78"]));
+  expect(localStorage.getItem("queuePausePending")).toBe("1");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Sair" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Sair" }));
+  await waitFor(() => expect(serviceCodes()).toEqual(["*461", "*78", "*79", "*462"]));
+  expect(localStorage.getItem("queuePausePending")).toBeNull();
+  expect(localStorage.getItem("dnd")).toBe("0");
+});
+
+it("Atendimento permite discar e não envia pausa de fila", async () => {
+  await renderRegisteredStation();
+  fireEvent.click(screen.getByRole("button", { name: "DND OFF" }));
+  fireEvent.click(screen.getByRole("button", { name: "Atendimento No posto" }));
+  await waitFor(() => expect(serviceCodes()).toEqual(["*78"]));
+  fireEvent.change(screen.getByLabelText("Número", { exact: true }), { target: { value: "180402" } });
+  fireEvent.click(screen.getByRole("button", { name: "Ligar" }));
+  await waitFor(() => expect(mock.invoke).toHaveBeenCalledWith("sip_call", { target: "180402" }));
+  expect(localStorage.getItem("queuePausePending")).toBeNull();
+});
+
+it("retorno recusado mantém DND e pendência até retry confirmado", async () => {
+  localStorage.setItem("dnd", "1");
+  localStorage.setItem("dndReason", "Intervalo");
+  localStorage.setItem("queuePausePending", "1");
+  await renderRegisteredStation();
+  mock.invoke.mockImplementation(async (command: string, args: any) => {
+    if (command === "sip_service" && args.code === "*462") throw new Error("timeout");
+    return command === "sip_audio_levels" ? { speaker: 0, mic: 0 } : undefined;
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Sair" }));
+  await screen.findByText(/O Issabel não confirmou \*462/);
+  expect(localStorage.getItem("dnd")).toBe("1");
+  expect(localStorage.getItem("queuePausePending")).toBe("1");
+  mock.invoke.mockImplementation(async (command: string) => command === "sip_audio_levels" ? { speaker: 0, mic: 0 } : undefined);
+  fireEvent.click(screen.getByRole("button", { name: "Sair" }));
+  await waitFor(() => expect(localStorage.getItem("dnd")).toBe("0"));
+  expect(serviceCodes()).toEqual(["*79", "*462", "*79", "*462"]);
+  expect(localStorage.getItem("queuePausePending")).toBeNull();
+});
+
+it("ao reabrir após fechamento automático retoma fila pendente", async () => {
+  localStorage.setItem("shiftDnd", "1");
+  localStorage.setItem("queuePausePending", "1");
+  localStorage.setItem("dnd", "1");
+  await renderRegisteredStation();
+  await waitFor(() => expect(localStorage.getItem("queuePausePending")).toBeNull());
+  expect(localStorage.getItem("shiftDnd")).toBeNull();
+  expect(localStorage.getItem("dnd")).toBe("0");
+});
+
+it("sem configuração confirmada mantém proteção DND e não envia pausa perigosa", async () => {
+  localStorage.removeItem("queueCommandsConfirmed");
+  await renderRegisteredStation();
+  fireEvent.click(screen.getByRole("button", { name: "DND OFF" }));
+  fireEvent.click(screen.getByRole("button", { name: "Banheiro Fora da sala" }));
+  await screen.findByText(/Confirme nas configurações que \*461 pausa/);
+  expect(serviceCodes()).toEqual(["*78"]);
+  expect(localStorage.getItem("dnd")).toBe("1");
+  expect(localStorage.getItem("queuePausePending")).toBeNull();
+});
+
+it("reabrir preserva pausa manual e sua pendência sem despausar sozinho", async () => {
+  localStorage.setItem("dnd", "1");
+  localStorage.setItem("dndReason", "Banheiro");
+  localStorage.setItem("queuePausePending", "1");
+  await renderRegisteredStation();
+  expect(serviceCodes()).toEqual([]);
+  expect(localStorage.getItem("dnd")).toBe("1");
+  expect(localStorage.getItem("queuePausePending")).toBe("1");
+  fireEvent.click(screen.getByRole("button", { name: "Sair" }));
+  await waitFor(() => expect(localStorage.getItem("queuePausePending")).toBeNull());
+  expect(serviceCodes()).toEqual(["*79", "*462"]);
 });
