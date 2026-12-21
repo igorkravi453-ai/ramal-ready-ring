@@ -6,9 +6,11 @@ const mock = vi.hoisted(() => ({
   handlers: new Map<string, (payload: any) => void>(),
   invoke: vi.fn(),
   publish: vi.fn(),
+  recover: vi.fn(), save: vi.fn(), close: vi.fn(),
 }));
 
 vi.mock("@/lib/native-sip", () => ({
+  guardMainClose: async (request: () => void) => { mock.handlers.set("native-close", request); return () => {}; },
   isNative: () => true,
   nInvoke: mock.invoke,
   nListen: async (name: string, callback: (payload: any) => void) => { mock.handlers.set(name, callback); return () => mock.handlers.delete(name); },
@@ -19,8 +21,9 @@ vi.mock("@/lib/native-sip", () => ({
   closeMonitor: vi.fn(),
   openCallWindow: vi.fn(),
   closeCallWindow: vi.fn(),
-  winAction: vi.fn(),
+  winAction: mock.close,
 }));
+vi.mock("@/lib/shift-recovery", () => ({ recoverShiftCount: mock.recover, saveShiftCount: mock.save }));
 vi.mock("@/lib/cloud-presence", () => ({
   publishOperatorPresence: mock.publish,
   useCloudPresenceMonitor: () => ({ items: {}, live: false }),
@@ -45,6 +48,8 @@ const Page = Route.options.component as ComponentType;
 
 beforeEach(() => {
   vi.spyOn(Route, "useSearch").mockReturnValue({});
+  mock.recover.mockResolvedValue(null);
+  mock.save.mockResolvedValue(undefined);
   mock.invoke.mockImplementation(async (command: string) => command === "sip_unregister" ? true : command === "sip_audio_levels" ? { speaker: 0, mic: 0 } : undefined);
   localStorage.setItem("sipcfg", JSON.stringify({ user: "2000", domain: "example.invalid", login: "2000", password: "", ws: "" }));
   localStorage.setItem("operatorName", "Betânia");
@@ -105,6 +110,77 @@ describe("encerramento e retomada do plantão", () => {
     fireEvent.click(screen.getByRole("button", { name: "Encerrar plantão" }));
     await screen.findByText(/Plantão encerrado no aplicativo, mas o Issabel não confirmou/);
     expect(mock.publish).toHaveBeenCalledWith(expect.objectContaining({ state: "offline" }));
-    expect(localStorage.getItem("shiftDnd")).toBeNull();
+    expect(localStorage.getItem("shiftDnd")).toBe("1");
   });
+});
+
+
+describe("proteção e recuperação do plantão", () => {
+  it("recupera os atendimentos pelo mesmo nome e ramal sem zerar", async () => {
+    sessionStorage.clear();
+    localStorage.setItem("shiftRecoveryToken", "existing-token");
+    mock.recover.mockResolvedValue(17);
+    render(<Page />);
+    fireEvent.change(await screen.findByLabelText("Nome do operador"), { target: { value: "Betânia" } });
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar plantão" }));
+    await waitFor(() => expect(localStorage.getItem("callsAnswered")).toBe("17"));
+    expect(mock.recover).toHaveBeenCalledWith("existing-token", "2000", "Betânia");
+    expect(mock.save).toHaveBeenCalledWith("existing-token", "2000", "Betânia", 17);
+  });
+  it("não registra nem zera o contador quando a recuperação falha", async () => {
+    sessionStorage.clear();
+    localStorage.setItem("shiftRecoveryToken", "existing-token");
+    localStorage.setItem("callsAnswered", "17");
+    mock.recover.mockRejectedValue(new Error("Sem conexão"));
+    render(<Page />);
+    fireEvent.change(await screen.findByLabelText("Nome do operador"), { target: { value: "Betânia" } });
+    fireEvent.click(screen.getByRole("button", { name: "Iniciar plantão" }));
+    await screen.findByText("Error: Sem conexão");
+    expect(localStorage.getItem("callsAnswered")).toBe("17");
+    expect(mock.invoke).not.toHaveBeenCalledWith("sip_register", expect.anything());
+  });
+  it("Alt+F4 pede confirmação; cancelar não desconecta, confirmar salva antes de fechar", async () => {
+    localStorage.setItem("shiftRecoveryToken", "existing-token");
+    localStorage.setItem("callsAnswered", "17");
+    await renderRegisteredStation();
+    await act(async () => mock.handlers.get("native-close")?.(undefined));
+    await screen.findByRole("dialog", { name: "Fechar o Softphone?" });
+    fireEvent.click(screen.getByRole("button", { name: "Continuar no Softphone" }));
+    expect(mock.close).not.toHaveBeenCalled();
+    expect(mock.publish).not.toHaveBeenCalled();
+    await act(async () => mock.handlers.get("native-close")?.(undefined));
+    fireEvent.click(screen.getByRole("button", { name: "Salvar e fechar" }));
+    await waitFor(() => expect(mock.close).toHaveBeenCalledWith("close"));
+    expect(mock.save).toHaveBeenLastCalledWith("existing-token", "2000", "Betânia", 17);
+    expect(mock.save.mock.invocationCallOrder.at(-1)).toBeLessThan(mock.close.mock.invocationCallOrder.at(-1)!);
+  });
+  it("encerrar explicitamente invalida a recuperação", async () => {
+    localStorage.setItem("shiftRecoveryToken", "existing-token");
+    await renderRegisteredStation();
+    fireEvent.click(screen.getByRole("button", { name: "Encerrar plantão" }));
+    await screen.findByText("Plantão encerrado");
+    expect(mock.save).toHaveBeenCalledWith("existing-token", "2000", "Betânia", 0, true);
+    expect(localStorage.getItem("shiftRecoveryToken")).toBeNull();
+  });
+});
+
+
+it("preserva o contador legado na primeira atualização para o mesmo operador", async () => {
+  sessionStorage.clear();
+  localStorage.setItem("callsAnswered", "23");
+  render(<Page />);
+  fireEvent.change(await screen.findByLabelText("Nome do operador"), { target: { value: "Betânia" } });
+  fireEvent.click(screen.getByRole("button", { name: "Iniciar plantão" }));
+  await waitFor(() => expect(localStorage.getItem("shiftRecoveryMigrated")).toBe("1"));
+  expect(localStorage.getItem("callsAnswered")).toBe("23");
+  expect(mock.save).toHaveBeenCalledWith(expect.any(String), "2000", "Betânia", 23);
+});
+
+it("bloqueia fechar quando há chamada em andamento", async () => {
+  await renderRegisteredStation();
+  await act(async () => mock.handlers.get("sip-call")?.({ id: "active-one", state: "calling", peer: "180402" }));
+  await act(async () => mock.handlers.get("native-close")?.(undefined));
+  await screen.findByText("Há chamada em andamento. Termine o atendimento antes de fechar.");
+  expect(screen.getByRole("button", { name: "Salvar e fechar" })).toBeDisabled();
+  expect(mock.close).not.toHaveBeenCalled();
 });

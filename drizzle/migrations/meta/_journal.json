@@ -99,6 +99,13 @@
       "when": 1797507162206,
       "tag": "0013_presence_list_skips_stale_rows",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797855544286,
+      "tag": "0014_protected_shift_recovery",
+      "breakpoints": true
     }
   ]
 }

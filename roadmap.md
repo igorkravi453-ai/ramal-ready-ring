@@ -76,3 +76,12 @@
 - [x] Painel do Operador sem Mural duplicado, mantendo último atendimento e recados.
 - [x] Registros automáticos com mais de 24 horas deixam de virar cartões fantasmas; contatos reais/manuais são preservados e voltam ao BLF quando o registro antigo expira. Ramais descobertos pela nuvem também entram na inscrição BLF.
 - Verificação: 116 testes do aplicativo e 17 testes do motor SIP/áudio passaram; tipos e build OK; telefone 260×440, formulário, aba/PIN e RPCs reais verificados no navegador. O comportamento com Issabel real e a janela .exe continuam na validação Windows acima.
+
+## Pacote atual
+- [x] Nome atual vinculado à nuvem em todos os cartões, preservando o apelido do posto.
+- [x] Confirmar fechamento (inclusive Alt+F4) sem derrubar ligação por acidente.
+- [x] Recuperar contador do mesmo operador/ramal em até 1 hora, exceto plantão encerrado explicitamente.
+- [x] Pausa/despausa junto ao DND, início, encerramento e fechamento: *461 pausa, *462 retorna; falha mantém bloqueio local e aviso, sem toggle *46. Implantação depende do item abaixo.
+- [ ] Adequar o Issabel ao contrato do Softphone: *461 = pausar todas as filas; *462 = despausar todas as filas; ambos ações absolutas (e confirmar que *78/*79 continuam DND). Responsável: equipe do Issabel, conforme escolha do Igor.
+
+- Verificação v0.8.9: 136 testes aprovados, tipos OK, navegador com transporte simulado confirmou recuperação, X/Alt+F4, cancelar e nomes. RPCs reais verificados em transação desfeita (mesma identidade, expiração, contador monotônico e encerramento). Windows/Issabel real pendente.

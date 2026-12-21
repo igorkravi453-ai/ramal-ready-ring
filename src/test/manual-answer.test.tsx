@@ -7,7 +7,7 @@ const mock = vi.hoisted(() => ({
   stop: vi.fn(), ring: vi.fn(),
 }));
 vi.mock("@/lib/native-sip", () => ({
-  isNative: () => true, nInvoke: mock.invoke,
+  guardMainClose: async () => () => {}, isNative: () => true, nInvoke: mock.invoke,
   nListen: async (name: string, cb: (p: any) => void) => { mock.handlers.set(name, cb); return () => mock.handlers.delete(name); },
   nEmit: vi.fn(async () => {}), setOnTop: vi.fn(), flashWindow: vi.fn(), openMonitor: vi.fn(), closeMonitor: vi.fn(),
   openCallWindow: mock.open, closeCallWindow: mock.close, winAction: vi.fn(),

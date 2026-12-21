@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2, X, Minus, Square, MessageSquare, MessageSquareOff, MessageSquareText, Megaphone, ArrowUpDown, Pencil, KeyRound, AlertTriangle, Check, Headphones, GripVertical, LifeBuoy, SkipForward } from "lucide-react";
-import { callDurationAlert, formatDndReasonStatus, formatDuration, freshCloud, intervalStatus, isEditableElement, isIntervalDndReason, isPhysicalDndReason, mergeContactsWithCloud, orderContacts, reorderStation, resolveStationPresence, resolveStationSince, spyListenCode, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
+import { stationDisplayName, callDurationAlert, formatDndReasonStatus, formatDuration, freshCloud, intervalStatus, isEditableElement, isIntervalDndReason, isPhysicalDndReason, mergeContactsWithCloud, orderContacts, reorderStation, resolveStationPresence, resolveStationSince, spyListenCode, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
 import { useCloudPresenceMonitor } from "@/lib/cloud-presence";
 import { useSupervisorAlerts } from "@/lib/cloud-extras";
 import { useSupervisorInteractions } from "@/lib/interactions";
@@ -47,9 +47,9 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
   return <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-3 backdrop-blur-sm"><div className="max-h-[92vh] w-full max-w-sm space-y-3 overflow-y-auto rounded-2xl border border-border bg-card p-4"><div className="flex items-center justify-between"><h2 className="font-display text-base font-semibold text-foreground">{title}</h2><button aria-label="Fechar" onClick={onClose} className="text-muted-foreground hover:text-foreground"><X size={18} /></button></div>{children}</div></div>;
 }
 
-export function TitleBar({ title, maximize = true }: { title: string; maximize?: boolean }) {
+export function TitleBar({ title, maximize = true, onClose }: { title: string; maximize?: boolean; onClose?: () => void }) {
   const btn = "flex h-8 w-10 items-center justify-center text-muted-foreground transition hover:bg-secondary hover:text-foreground";
-  return <div data-tauri-drag-region onDoubleClick={() => maximize && winAction("maximize")} className="z-40 flex h-8 shrink-0 select-none items-center justify-between border-b border-border bg-card"><span data-tauri-drag-region className="flex min-w-0 items-center gap-2 truncate pl-3 text-[11px] font-medium text-muted-foreground"><img src="/favicon.png" alt="" className="h-3.5 w-3.5 rounded" data-tauri-drag-region />{title}</span><div className="flex shrink-0"><button aria-label="Minimizar" onClick={() => winAction("minimize")} className={btn}><Minus size={14} /></button>{maximize && <button aria-label="Maximizar" onClick={() => winAction("maximize")} className={btn}><Square size={11} /></button>}<button aria-label="Fechar" onClick={() => winAction("close")} className={`${btn} hover:bg-destructive hover:text-destructive-foreground`}><X size={15} /></button></div></div>;
+  return <div data-tauri-drag-region onDoubleClick={() => maximize && winAction("maximize")} className="z-40 flex h-8 shrink-0 select-none items-center justify-between border-b border-border bg-card"><span data-tauri-drag-region className="flex min-w-0 items-center gap-2 truncate pl-3 text-[11px] font-medium text-muted-foreground"><img src="/favicon.png" alt="" className="h-3.5 w-3.5 rounded" data-tauri-drag-region />{title}</span><div className="flex shrink-0"><button aria-label="Minimizar" onClick={() => winAction("minimize")} className={btn}><Minus size={14} /></button>{maximize && <button aria-label="Maximizar" onClick={() => winAction("maximize")} className={btn}><Square size={11} /></button>}<button aria-label="Fechar" onClick={() => onClose ? onClose() : winAction("close")} className={`${btn} hover:bg-destructive hover:text-destructive-foreground`}><X size={15} /></button></div></div>;
 }
 
 export function presenceCounts(contacts: Contact[], pres: Record<string, Presence>) {
@@ -158,7 +158,7 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
 
   const card = (c: Contact) => {
     const st = p(c);
-    const displayName = (stationAliases[c.ext] || c.name || c.ext).trim();
+    const displayName = stationDisplayName(stationAliases[c.ext] || c.name, c.operatorName, c.ext);
     const dndReason = dndReasons[c.ext] || "";
     const awayDnd = st === "dnd" && isPhysicalDndReason(dndReason);
     const intervalDnd = st === "dnd" && isIntervalDndReason(dndReason);

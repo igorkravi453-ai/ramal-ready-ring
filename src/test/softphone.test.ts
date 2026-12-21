@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { checkPin, parsePresence, settlePresence, pinChangeError, centralPinInputError, trafficLight, classifyDialKey, isEditableElement, DND_NOTIFY_GRACE_MS, EMERGENCY_CODE, PIN_MAX_ATTEMPTS, PIN_LOCKOUT_MS, INTERVAL_DURATION_MS, intervalStatus, formatIntervalStatus, formatDndReasonStatus, isIntervalDndReason, isPinLocked, pinLockRemainingMs, recordPinFailure, resetPinGuard } from "@/lib/softphone";
-import { formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, formatRelativeAge, freshCloud, resolveStationPresence, resolveStationSince, cloudLivenessKey, cloudFromRpc, cloudFromRealtime, mergeContactsWithCloud, orderContacts, moveStation, reorderStation, isPhysicalDndReason, findAwayOperators, buildShiftRanking, sanitizeDialPaste, callDurationAlert, matchCondoNotice, LONG_CALL_WARN_MS, LONG_CALL_CRIT_MS, HISTORY_LIMIT, CLOUD_TTL_MS, CLOUD_AUTO_RECORD_RETENTION_MS, DND_OFF_CODE, type HistoryEntry, type CloudPresence } from "@/lib/softphone";
+import { stationDisplayName, formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, formatRelativeAge, freshCloud, resolveStationPresence, resolveStationSince, cloudLivenessKey, cloudFromRpc, cloudFromRealtime, mergeContactsWithCloud, orderContacts, moveStation, reorderStation, isPhysicalDndReason, findAwayOperators, buildShiftRanking, sanitizeDialPaste, callDurationAlert, matchCondoNotice, LONG_CALL_WARN_MS, LONG_CALL_CRIT_MS, HISTORY_LIMIT, CLOUD_TTL_MS, CLOUD_AUTO_RECORD_RETENTION_MS, DND_OFF_CODE, type HistoryEntry, type CloudPresence } from "@/lib/softphone";
 import { parseInteraction, interactionSummary, QUICK_MESSAGES, QUICK_REACTIONS, INTERACTION_MAX_PAYLOAD } from "@/lib/interactions";
 import { isNoticeVisible, parseTeamNotice } from "@/lib/team-board";
 import { spyListenCode, classifyRingKind, formatSipFailure } from "@/lib/softphone";
@@ -302,7 +302,7 @@ describe("regra de ausência da sala, ranking do plantão, mural de condomínio 
     };
     const rank = buildShiftRanking(cloud, 10_000, { "2105": "Lucas Sup" });
     expect(rank.map((r) => [r.ext, r.name, r.callsAnswered])).toEqual([
-      ["2105", "Lucas Sup", 14],
+      ["2105", "Lucas Sup · Lucas", 14],
       ["2102", "Igor", 7],
     ]);
   });
@@ -448,5 +448,18 @@ describe("cronômetro do cartão segue a fonte do status", () => {
     const before = cloudLivenessKey(live, now + CLOUD_TTL_MS - 1);
     expect(cloudLivenessKey(live, now + 1_000)).toBe(before);
     expect(cloudLivenessKey(live, now + CLOUD_TTL_MS)).not.toBe(before);
+  });
+});
+
+
+describe("nome do operador vinculado ao servidor", () => {
+  it("preserva o posto e acrescenta o nome atual sem duplicar o ramal", () => {
+    const cloud = cloudFromRpc([{ ext: "2001", operator_name: "Betânia", state: "idle", age_ms: 0, state_age_ms: 0 }], 100000);
+    const contact = mergeContactsWithCloud([{ id: "one", name: "2001", ext: "2001", blf: true }], cloud, 100000)[0]!;
+    expect(stationDisplayName(contact.name, contact.operatorName, contact.ext)).toBe("Betânia");
+    expect(stationDisplayName("Estc. 01", contact.operatorName, contact.ext)).toBe("Estc. 01 · Betânia");
+    cloud["2001"]!.name = "Igor";
+    expect(mergeContactsWithCloud([contact], cloud, 100000)[0]?.operatorName).toBe("Igor");
+    expect(mergeContactsWithCloud([contact], cloud, 200000)[0]?.operatorName).toBeUndefined();
   });
 });

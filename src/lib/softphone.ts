@@ -272,7 +272,7 @@ export function formatRelativeAge(ageMs: number): string {
 }
 
 /** Auditoria ao vivo via Lovable Cloud (HTTPS / Realtime). */
-export const APP_VERSION = "0.8.8";
+export const APP_VERSION = "0.8.9";
 export const CLOUD_HEARTBEAT_MS = 20_000;
 export const CLOUD_TTL_MS = 50_000;
 export const CLOUD_AUTO_RECORD_RETENTION_MS = 24 * 60 * 60_000;
@@ -420,7 +420,7 @@ export function buildShiftRanking(
     .filter((item) => freshCloud(item, now) && item.state !== "offline")
     .map((item) => ({
       ext: item.ext,
-      name: (aliases[item.ext] || item.name || item.ext).trim(),
+      name: stationDisplayName(aliases[item.ext] || "", item.name, item.ext),
       callsAnswered: item.callsAnswered,
       state: item.state,
       reason: item.reason,
@@ -428,7 +428,16 @@ export function buildShiftRanking(
     .sort((a, b) => b.callsAnswered - a.callsAnswered || a.name.localeCompare(b.name, "pt-BR"));
 }
 
-export type AuditContact = { id: string; name: string; ext: string; blf: boolean; auto?: boolean };
+export type AuditContact = { id: string; name: string; ext: string; blf: boolean; auto?: boolean; operatorName?: string };
+
+/** O apelido do posto não pode esconder a identificação atual do plantão. */
+export function stationDisplayName(label: string, operator: string | undefined, ext: string): string {
+  const base = label.trim();
+  const name = operator?.trim();
+  if (!name || name === ext) return base || ext;
+  if (!base || base === ext || base.toLocaleLowerCase() === name.toLocaleLowerCase()) return name;
+  return `${base} · ${name}`;
+}
 
 /** Une os contatos salvos pelo supervisor com todas as estações ativas na nuvem (zero cadastro manual). */
 export function mergeContactsWithCloud(contacts: AuditContact[], cloud: Record<string, CloudPresence>, now = Date.now()): AuditContact[] {
@@ -439,10 +448,15 @@ export function mergeContactsWithCloud(contacts: AuditContact[], cloud: Record<s
     if (Math.max(0, now - item.receivedAt) >= CLOUD_AUTO_RECORD_RETENTION_MS) continue;
     if (seen.has(item.ext)) continue;
     seen.add(item.ext);
-    extras.push({ id: `cloud-${item.ext}`, name: item.name || item.ext, ext: item.ext, blf: true, auto: true });
+    extras.push({ id: `cloud-${item.ext}`, name: item.name || item.ext, ext: item.ext, blf: true, auto: true, ...(freshCloud(item, now) && item.state !== "offline" ? { operatorName: item.name } : {}) });
   }
   extras.sort((a, b) => a.ext.localeCompare(b.ext, undefined, { numeric: true }));
-  return [...contacts, ...extras];
+  return [...contacts.map((contact) => {
+    const item = cloud[contact.ext];
+    const { operatorName: _oldName, ...base } = contact;
+    return item && freshCloud(item, now) && item.state !== "offline"
+      ? { ...base, operatorName: item.name } : base;
+  }), ...extras];
 }
 
 /** Mantém as estações em posição fixa conforme a ordem definida pelo supervisor (novas entram ao final por ramal). */

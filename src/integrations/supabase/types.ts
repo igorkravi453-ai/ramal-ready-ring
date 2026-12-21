@@ -178,6 +178,34 @@ export type Database = {
         }
         Relationships: []
       }
+      shift_recovery: {
+        Row: {
+          calls_answered: number
+          ended: boolean
+          ext: string
+          operator_name: string
+          saved_at: string
+          token: string
+        }
+        ComputedFields: never
+        Insert: {
+          calls_answered: number
+          ended?: boolean
+          ext: string
+          operator_name: string
+          saved_at?: string
+          token: string
+        }
+        Update: {
+          calls_answered?: number
+          ended?: boolean
+          ext?: string
+          operator_name?: string
+          saved_at?: string
+          token?: string
+        }
+        Relationships: []
+      }
       softphone_feedback: {
         Row: {
           app_version: string
@@ -431,6 +459,10 @@ export type Database = {
         Args: { p_id: string; p_pin: string }
         Returns: boolean
       }
+      recover_shift_count: {
+        Args: { p_ext: string; p_name: string; p_token: string }
+        Returns: number
+      }
       save_resident_contact: {
         Args: {
           p_apartment: string
@@ -452,6 +484,16 @@ export type Database = {
           isOneToOne: true
           isSetofReturn: false
         }
+      }
+      save_shift_recovery: {
+        Args: {
+          p_count: number
+          p_end?: boolean
+          p_ext: string
+          p_name: string
+          p_token: string
+        }
+        Returns: boolean
       }
       submit_softphone_feedback: {
         Args: {

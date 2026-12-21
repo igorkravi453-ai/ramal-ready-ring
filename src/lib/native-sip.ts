@@ -139,3 +139,16 @@ export async function winAction(a: "minimize" | "maximize" | "close") {
   else if (a === "maximize") await w.toggleMaximize();
   else { if (w.label === "main") { await closeMonitor().catch(() => {}); await closeCallWindow().catch(() => {}); } await w.close(); }
 }
+
+/** Intercepta X, Alt+F4 e fechamento pela barra do Windows somente na janela principal. */
+export async function guardMainClose(request: () => void, allowed: () => boolean): Promise<() => void> {
+  if (!isNative()) return () => {};
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  const win = getCurrentWindow();
+  if (win.label !== "main") return () => {};
+  return win.onCloseRequested((event) => {
+    if (allowed()) return;
+    event.preventDefault();
+    request();
+  });
+}

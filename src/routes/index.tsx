@@ -1,3 +1,6 @@
+import { transitionQueueDnd } from "@/lib/queue-dnd";
+import { recoverShiftCount, saveShiftCount } from "@/lib/shift-recovery";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { AudioLevelControl } from "@/components/audio-level-control";
 import { EmergencyRelease } from "@/components/emergency-release";
@@ -11,13 +14,13 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { Phone, PhoneOff, PhoneForwarded, LifeBuoy, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, ShieldCheck, PanelRightClose, PanelRightOpen, LogOut, Power, Plus, Pause, Play, Siren, Bell, Pin, History as HistoryIcon, ArrowDownLeft, ArrowUpRight, Search, X, KeyRound, ExternalLink, PictureInPicture2, Users, AlertTriangle } from "lucide-react";
 import { z } from "zod";
-import { APP_VERSION, parsePresence, settlePresence, DND_ON_CODE, DND_OFF_CODE, DND_REASONS, EMERGENCY_CODE, SPY_LISTEN_CODE, classifyRingKind, formatSipFailure, formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, freshCloud, resolveStationPresence, resolveStationSince, cloudLivenessKey, mergeContactsWithCloud, classifyDialKey, isEditableElement, isPhysicalDndReason, isIntervalDndReason, intervalStatus, formatDndReasonStatus, findAwayOperators, buildShiftRanking, sanitizeDialPaste, matchCondoNotice, HISTORY_LIMIT, PIN_MAX_ATTEMPTS, isPinLocked, pinLockRemainingMs, recordPinFailure, resetPinGuard, type HistoryEntry, type PinGuardState, type Presence, type SipFailureInfo } from "@/lib/softphone";
+import { APP_VERSION, parsePresence, settlePresence, DND_REASONS, EMERGENCY_CODE, SPY_LISTEN_CODE, classifyRingKind, formatSipFailure, formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, freshCloud, resolveStationPresence, resolveStationSince, cloudLivenessKey, mergeContactsWithCloud, classifyDialKey, isEditableElement, isPhysicalDndReason, isIntervalDndReason, intervalStatus, formatDndReasonStatus, findAwayOperators, buildShiftRanking, sanitizeDialPaste, matchCondoNotice, HISTORY_LIMIT, PIN_MAX_ATTEMPTS, isPinLocked, pinLockRemainingMs, recordPinFailure, resetPinGuard, type HistoryEntry, type PinGuardState, type Presence, type SipFailureInfo } from "@/lib/softphone";
 import { publishOperatorPresence, useCloudPresenceMonitor, useCloudPresencePublisher } from "@/lib/cloud-presence";
 import { verifyCentralPin, reportAaDisabled, reportSosCall, recordLastContact, useLastContact } from "@/lib/cloud-extras";
 import { acknowledgeInteraction, useOperatorInteractions, type OperatorInteraction } from "@/lib/interactions";
 import { useTeamNotices, useTeamSettings } from "@/lib/team-board";
 import { keyTone, incomingAlert, startTraditionalRing, busyAlert, nudgeAlert, messageAlert, reactionAlert } from "@/lib/sounds";
-import { isNative, nInvoke, nListen, nEmit, setOnTop, flashWindow, openMonitor, closeMonitor, openCallWindow, closeCallWindow } from "@/lib/native-sip";
+import { guardMainClose, winAction, isNative, nInvoke, nListen, nEmit, setOnTop, flashWindow, openMonitor, closeMonitor, openCallWindow, closeCallWindow } from "@/lib/native-sip";
 import { Modal, TitleBar, OpsPanel, ContactModal, MonitorView, presenceCounts, DEFAULT_SEMAFORO, type Contact, type Semaforo, type MonitorState } from "@/components/softphone-ui";
 import { CallResultCard, CallWindowView, LastContactStrip, WebFloatingCall, CALL_LABEL, type CallStatus, type CallWindowAction, type CallWindowState, type UiCall } from "@/components/call-window";
 import { CentralPinModal } from "@/components/pin-modal";
@@ -123,6 +126,13 @@ function Softphone() {
   const [alerts, setAlerts] = useState<OperatorInteraction[]>([]);
   const [reaction, setReaction] = useState<OperatorInteraction | null>(null);
   const [callsAnswered, setCallsAnswered] = useState(0);
+  const [startingShift, setStartingShift] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const recoveryToken = useRef<string | null>(null);
+  const allowClose = useRef(false);
+  const recoveryEnding = useRef(false);
+  const closeCancel = useRef<HTMLButtonElement>(null);
   const [showOpPanel, setShowOpPanel] = useState(false);
   const [showTransfer, setShowTransfer] = useState(false);
   const [sosSent, setSosSent] = useState(false);
@@ -315,6 +325,7 @@ function Softphone() {
 
   useEffect(() => {
     setPanelOpen(localStorage.getItem("panelOpen") !== "0");
+    recoveryToken.current = localStorage.getItem("shiftRecoveryToken");
     const savedOff = Number(localStorage.getItem("offDuty")) || null;
     const sessionActive = sessionStorage.getItem("shiftActive") === "1";
     let initialOff: number | null = savedOff;
@@ -478,7 +489,7 @@ function Softphone() {
       void acknowledgeInteraction(item.id);
       if (dndRef.current) {
         if (regRef.current === "registered") void setDndState(false);
-        else applyDnd(false);
+        else setLog("Saída remota do DND aguardando conexão com o Issabel.");
       }
       setAlerts((cur) => [item, ...cur.filter((a) => a.id !== item.id)].slice(0, 5));
       return;
@@ -503,13 +514,68 @@ function Softphone() {
   }, []);
 
   useEffect(() => {
-    if (!ownExt) return;
-    const onLeave = () => {
-      void publishOperatorPresence({ ext: ownExt, name: operatorDisplayName || ownExt, state: "offline", reason: "", aa: autoRef.current, activeCalls: 0, callsAnswered: 0 });
+    if (!native) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void guardMainClose(() => setConfirmClose(true), () => allowClose.current).then((off) => {
+      if (disposed) off(); else unlisten = off;
+    }).catch(() => setLog("A proteção de fechamento não iniciou. Evite fechar o Softphone durante chamadas."));
+    return () => { disposed = true; unlisten?.(); };
+  }, [native]);
+
+  useEffect(() => {
+    if (native || offDuty !== null) return;
+    const onLeave = (event: BeforeUnloadEvent) => {
+      event.preventDefault(); event.returnValue = "";
     };
     window.addEventListener("beforeunload", onLeave);
     return () => window.removeEventListener("beforeunload", onLeave);
-  }, [ownExt, operatorDisplayName]);
+  }, [native, offDuty]);
+
+  useEffect(() => {
+    if (offDuty !== null || !ownExt || !operatorDisplayName) return;
+    if (!recoveryToken.current) {
+      recoveryToken.current = crypto.randomUUID();
+      localStorage.setItem("shiftRecoveryToken", recoveryToken.current);
+    }
+    const saveCount = () => {
+      if (recoveryEnding.current || !recoveryToken.current) return;
+      void saveShiftCount(recoveryToken.current, ownExt, operatorDisplayName, callsAnswered)
+        .catch((error: unknown) => setLog(String(error)));
+    };
+    saveCount();
+    const timer = window.setInterval(saveCount, 20_000);
+    return () => window.clearInterval(timer);
+  }, [offDuty, ownExt, operatorDisplayName, callsAnswered]);
+
+  async function confirmMainClose() {
+    if (closing || callsRef.current.length > 0 || endingShift || startingShift || dndBusyRef.current) return;
+    setClosing(true);
+    try {
+      if (recoveryToken.current && offDuty === null) {
+        await saveShiftCount(recoveryToken.current, ownExt, operatorDisplayName, callsAnswered);
+      }
+      if (callsRef.current.length > 0) throw new Error("Uma chamada chegou. Termine o atendimento antes de fechar.");
+      if (offDuty === null && regRef.current === "registered") {
+        const manualDnd = dndRef.current;
+        dndRef.current = true;
+        await nInvoke("sip_set_dnd", { enabled: true });
+        applyDnd(true, manualDnd ? dndReason : "Atendimento");
+        if (!manualDnd) localStorage.setItem("shiftDnd", "1");
+        await transitionQueueDnd(true, sendService);
+        const stopped = await nInvoke<boolean>("sip_unregister");
+        if (!stopped) throw new Error("O Issabel não confirmou a desconexão. Tente fechar novamente.");
+        setReg("off"); regRef.current = "off";
+        await publishOperatorPresence({ ext: ownExt, name: operatorDisplayName, state: "offline", reason: "", aa: autoRef.current, activeCalls: 0, callsAnswered: 0 });
+      }
+      allowClose.current = true;
+      await winAction("close");
+    } catch (error) {
+      allowClose.current = false;
+      setLog(String(error));
+      setConfirmClose(false);
+    } finally { setClosing(false); }
+  }
 
   const showPanel = supervisor && panelOpen && !native;
   function togglePanel() {
@@ -678,19 +744,30 @@ function Softphone() {
     return confirmed;
   }
 
+  async function sendService(code: string) {
+    if (isNative()) await nInvoke("sip_service", { code });
+    else if (uaRef.current) await webServiceCode(uaRef.current, code);
+    else throw new Error("Ramal desconectado");
+  }
   async function clearAutomaticShiftDnd() {
-    if (shiftDndClearingRef.current || localStorage.getItem("shiftDnd") !== "1") return;
+    if (shiftDndClearingRef.current || dndBusyRef.current) return;
+    const automatic = localStorage.getItem("shiftDnd") === "1";
+    if (!automatic && dndRef.current) return; // Preserva DND manual ao recuperar o plantão.
+    localStorage.setItem("shiftDnd", "1");
     shiftDndClearingRef.current = true;
+    dndBusyRef.current = true; setDndBusy(true);
+    dndRef.current = true;
+    if (isNative()) await nInvoke("sip_set_dnd", { enabled: true }).catch(() => {});
     try {
-      if (isNative()) await nInvoke("sip_service", { code: DND_OFF_CODE });
-      else if (uaRef.current) await webServiceCode(uaRef.current, DND_OFF_CODE);
-      else return;
+      await transitionQueueDnd(false, sendService);
       localStorage.removeItem("shiftDnd");
       applyDnd(false);
-    } catch {
-      setLog("O ramal entrou no plantão, mas o Issabel ainda não confirmou a saída do DND automático.");
+    } catch (error) {
+      applyDnd(true, "Atendimento");
+      setLog(String(error));
     } finally {
       shiftDndClearingRef.current = false;
+      dndBusyRef.current = false; setDndBusy(false);
     }
   }
 
@@ -878,7 +955,7 @@ function Softphone() {
     if (!shouldSendDialerDtmf(singleCallMode, dialing, spyActive, k) || !sendCallDigit(k)) setNumber((n) => (n + k).slice(0, 32));
   }
 
-  const modalOpen = showCfg || showHistory || showDirectory || showCentralPin || showOpPanel || showTransfer || newC || pinFor !== null || askReason;
+  const modalOpen = confirmClose || showCfg || showHistory || showDirectory || showCentralPin || showOpPanel || showTransfer || newC || pinFor !== null || askReason;
   const callFnRef = useRef(call);
   callFnRef.current = call;
   useEffect(() => {
@@ -936,6 +1013,7 @@ function Softphone() {
     };
   }, [modalOpen, offDuty, singleCallMode, dialing, spyActive]);
   function applyDnd(next: boolean, reason = "") {
+    dndRef.current = next;
     setDnd(next); localStorage.setItem("dnd", next ? "1" : "0");
     if (isNative()) void nInvoke("sip_set_dnd", { enabled: next }).catch(() => {});
     setDndReason(reason); if (reason) localStorage.setItem("dndReason", reason); else localStorage.removeItem("dndReason");
@@ -956,36 +1034,28 @@ function Softphone() {
     setDndState(false);
   }
   async function setDndState(next: boolean, reason = "") {
-    if (dndBusyRef.current) return;
-    setAskReason(false);
-    setConfirmAwayReason(null);
-    setLog("");
-    if (native) {
-      dndBusyRef.current = true;
-      setDndBusy(true);
-      let timeout: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          nInvoke("sip_service", { code: next ? DND_ON_CODE : DND_OFF_CODE }),
-          new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error("Tempo esgotado ao enviar o código de DND")), 7000); }),
-        ]);
-        applyDnd(next, reason);
-      } catch (e) {
-        setLog(`${String(e)}. O aplicativo continua disponível; tente novamente.`);
-      } finally {
-        if (timeout) clearTimeout(timeout);
-        dndBusyRef.current = false;
-        setDndBusy(false);
-      }
-    } else if (uaRef.current) {
-      const s = uaRef.current.call(`sip:${next ? DND_ON_CODE : DND_OFF_CODE}@${cfg.domain}`, { mediaConstraints: { audio: true, video: false } });
-      s.on("confirmed", () => { applyDnd(next, reason); setTimeout(() => s.terminate(), 1500); });
-      s.on("failed", () => setLog("O Issabel não confirmou o código de DND"));
-    }
+    if (dndBusyRef.current || regRef.current !== "registered") return;
+    dndBusyRef.current = true; setDndBusy(true);
+    setAskReason(false); setConfirmAwayReason(null); setLog("");
+    // Bloqueio local antes da rede: uma falha parcial nunca deixa o ramal verde.
+    if (next) { dndRef.current = true; applyDnd(true, reason); }
+    try {
+      await transitionQueueDnd(next, sendService);
+      applyDnd(next, reason);
+      if (!next) localStorage.removeItem("shiftDnd");
+    } catch (error) { setLog(String(error)); }
+    finally { dndBusyRef.current = false; setDndBusy(false); }
   }
   async function endShift() {
-    if (callsRef.current.length > 0 || endingShift) return;
+    if (callsRef.current.length > 0 || endingShift || dndBusyRef.current) return;
     setEndingShift(true);
+    recoveryEnding.current = true;
+    if (recoveryToken.current) {
+      try { await saveShiftCount(recoveryToken.current, ownExt, operatorDisplayName, callsAnswered, true); }
+      catch (error) { setLog(String(error)); recoveryEnding.current = false; setEndingShift(false); return; }
+      recoveryToken.current = null;
+      localStorage.removeItem("shiftRecoveryToken");
+    }
     setLog("");
     setShiftErr("");
     const hadDnd = dndRef.current;
@@ -995,9 +1065,9 @@ function Softphone() {
     let unregisterConfirmed = true;
     if (isNative()) {
       await nInvoke("sip_set_dnd", { enabled: true }).catch(() => {});
-      if (!hadDnd && regRef.current === "registered") {
+      if (regRef.current === "registered") {
         try {
-          await nInvoke("sip_service", { code: DND_ON_CODE });
+          await transitionQueueDnd(true, sendService);
           dndConfirmed = true;
         } catch { dndConfirmed = false; }
       }
@@ -1006,8 +1076,8 @@ function Softphone() {
     } else {
       const ua = uaRef.current;
       if (ua) {
-        if (!hadDnd && regRef.current === "registered") {
-          try { await webServiceCode(ua, DND_ON_CODE); dndConfirmed = true; }
+        if (regRef.current === "registered") {
+          try { await transitionQueueDnd(true, sendService); dndConfirmed = true; }
           catch { dndConfirmed = false; }
         }
         unregisterConfirmed = await stopWebRegistration(ua);
@@ -1016,8 +1086,7 @@ function Softphone() {
     }
     dndRef.current = hadDnd;
     if (!hadDnd) {
-      if (dndConfirmed) localStorage.setItem("shiftDnd", "1");
-      else localStorage.removeItem("shiftDnd");
+      localStorage.setItem("shiftDnd", "1");
     }
     setReg("off");
     regRef.current = "off";
@@ -1029,7 +1098,7 @@ function Softphone() {
     setShiftEndedManually(true);
     const t = Date.now(); setOffDuty(t); localStorage.setItem("offDuty", String(t));
     setShiftName("");
-    setShiftErr((!dndConfirmed && !hadDnd) || !unregisterConfirmed
+    setShiftErr(!dndConfirmed || !unregisterConfirmed
       ? "Plantão encerrado no aplicativo, mas o Issabel não confirmou toda a saída. Verifique o ramal antes de deixar a estação."
       : "");
     setCallsAnswered(0);
@@ -1039,14 +1108,35 @@ function Softphone() {
     }
     setEndingShift(false);
   }
-  function startShift() {
+  async function startShift() {
+    if (startingShift) return;
     const chosen = shiftName.trim();
     if (!chosen) { setShiftErr("Informe seu nome para iniciar o plantão"); return; }
     setShiftErr("");
+    setStartingShift(true);
+    let recovered: number | null = null;
+    const ext = (cfg.user || cfg.login).trim();
+    let token = recoveryToken.current;
+    try {
+      if (token) recovered = await recoverShiftCount(token, ext, chosen);
+      else if (!localStorage.getItem("offDuty") && !localStorage.getItem("shiftRecoveryMigrated")
+        && chosen.toLocaleLowerCase() === (localStorage.getItem("operatorName") || "").trim().toLocaleLowerCase()) {
+        // Primeira atualização: importar o contador legado, sem prometer recuperar chamada ativa.
+        const legacyCount = Number(localStorage.getItem("callsAnswered"));
+        if (Number.isInteger(legacyCount) && legacyCount >= 0 && legacyCount <= 10000) recovered = legacyCount;
+      }
+      if (recovered === null) token = crypto.randomUUID();
+      await saveShiftCount(token!, ext, chosen, recovered ?? 0);
+      recoveryToken.current = token;
+      localStorage.setItem("shiftRecoveryToken", token!);
+      recoveryEnding.current = false;
+      localStorage.setItem("shiftRecoveryMigrated", "1");
+    } catch (error) { setShiftErr(String(error)); setStartingShift(false); return; }
+    setStartingShift(false);
     setOperatorName(chosen); localStorage.setItem("operatorName", chosen);
     sessionStorage.setItem("shiftActive", "1");
-    setCallsAnswered(0);
-    localStorage.setItem("callsAnswered", "0");
+    setCallsAnswered(recovered ?? 0);
+    localStorage.setItem("callsAnswered", String(recovered ?? 0));
     setOffDuty(null); localStorage.removeItem("offDuty");
     setShiftEndedManually(false);
     presRef.current = Object.fromEntries(contacts.map((c) => [c.ext, "unknown" as Presence]));
@@ -1104,7 +1194,9 @@ function Softphone() {
       setOperatorName(fallback); localStorage.setItem("operatorName", fallback);
     }
     setCfgErr(""); setShowCfg(false);
-    if (!offDuty) { sessionStorage.setItem("shiftActive", "1"); connect(next); }
+    if (!offDuty && operatorName.trim() && operatorName !== next.user && operatorName !== next.login) {
+      sessionStorage.setItem("shiftActive", "1"); connect(next);
+    } else if (!offDuty) { setOffDuty(Date.now()); setShiftEndedManually(false); }
   }
 
   const statusTxt = { off: "Desconectado", connecting: "Conectando…", registered: "Registrado", failed: "Falha" }[reg];
@@ -1164,7 +1256,7 @@ function Softphone() {
   const iconBtn = "flex h-8 min-w-0 flex-1 items-center justify-center rounded-lg text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-30";
   return (
     <div className={`flex flex-col bg-background ${native ? "h-screen overflow-hidden" : "min-h-screen"}`}>
-      {native && <TitleBar title={`Softphone${operatorDisplayName ? ` · ${operatorDisplayName}` : ""}`} maximize={false} />}
+      {native && <TitleBar title={`Softphone${operatorDisplayName ? ` · ${operatorDisplayName}` : ""}`} maximize={false} onClose={() => setConfirmClose(true)} />}
       <main className={`flex min-h-0 flex-1 justify-center ${native ? "overflow-hidden" : "items-center p-4"}`}>
         <audio ref={audioRef} autoPlay />
         <div className={`flex w-full ${native ? "h-full" : `gap-3 ${showPanel ? "max-w-[760px]" : "max-w-[290px]"}`}`}>
@@ -1194,7 +1286,7 @@ function Softphone() {
                   {!showPanel && counts.dnd > 0 && <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-away" />}
                 </button>
               )}
-              <button aria-label="Encerrar plantão" title={endingShift ? "Encerrando e desregistrando…" : "Encerrar plantão"} onClick={() => void endShift()} disabled={busyCall || endingShift} className={`${iconBtn} hover:text-destructive disabled:opacity-40`}><LogOut size={14} className={endingShift ? "animate-pulse" : ""} /></button>
+              <button aria-label="Encerrar plantão" title={endingShift ? "Encerrando e desregistrando…" : "Encerrar plantão"} onClick={() => void endShift()} disabled={busyCall || endingShift || dndBusy || startingShift} className={`${iconBtn} hover:text-destructive disabled:opacity-40`}><LogOut size={14} className={endingShift ? "animate-pulse" : ""} /></button>
               <button aria-label="Configurações" title="Configurações (PIN)" onClick={openCfg} className={iconBtn}><Settings size={14} /></button>
             </header>
 
@@ -1386,7 +1478,7 @@ function Softphone() {
                   />
                 </label>
                 {shiftErr && <p className="text-[11px] text-destructive">{shiftErr}</p>}
-                <button onClick={startShift} className="flex items-center gap-2 rounded-xl bg-success px-5 py-2.5 text-sm font-medium text-success-foreground shadow-lg transition active:scale-95"><Phone size={16} /> Iniciar plantão</button>
+                <button onClick={() => void startShift()} disabled={startingShift} className="flex items-center gap-2 rounded-xl bg-success px-5 py-2.5 text-sm font-medium text-success-foreground shadow-lg transition active:scale-95"><Phone size={16} /> {startingShift ? "Consultando plantão…" : "Iniciar plantão"}</button>
               </div>
             )}
             </div>
@@ -1542,6 +1634,16 @@ function Softphone() {
             )}
           </Modal>
         )}
+        <Dialog open={confirmClose} onOpenChange={(open) => { if (!closing) setConfirmClose(open); }}>
+          <DialogContent className="max-w-sm" onOpenAutoFocus={(event) => { event.preventDefault(); closeCancel.current?.focus(); }}>
+            <DialogTitle>Fechar o Softphone?</DialogTitle>
+            <DialogDescription>{busyCall ? "Há chamada em andamento. Termine o atendimento antes de fechar." : "O ramal será desconectado. Seus atendimentos poderão ser recuperados ao entrar com o mesmo nome nesta estação em até 1 hora. Encerrar plantão zera o próximo turno."}</DialogDescription>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button ref={closeCancel} variant="outline" disabled={closing} onClick={() => setConfirmClose(false)}>Continuar no Softphone</Button>
+              <Button variant="destructive" disabled={busyCall || closing || startingShift || endingShift || dndBusy} onClick={() => void confirmMainClose()}>{closing ? "Salvando…" : "Salvar e fechar"}</Button>
+            </div>
+          </DialogContent>
+        </Dialog>
         {newC && <ContactModal onClose={() => setNewC(false)} onAdd={(c) => { saveContacts([...contacts, c]); setNewC(false); }} />}
         {showCentralPin && <CentralPinModal onClose={() => setShowCentralPin(false)} />}
         {showOpPanel && (
