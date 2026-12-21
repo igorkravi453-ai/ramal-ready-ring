@@ -87,6 +87,7 @@ describe("encerramento e retomada do plantão", () => {
     expect(dndIndex).toBeGreaterThanOrEqual(0);
     expect(serviceIndex).toBeGreaterThan(dndIndex);
     expect(unregisterIndex).toBeGreaterThan(serviceIndex);
+    expect(commands.filter((call) => call.command === "sip_service").map((call) => call.args?.["code"])).toEqual(["*78"]);
     expect(mock.publish).toHaveBeenCalledWith(expect.objectContaining({ ext: "2000", state: "offline", callsAnswered: 0 }));
     expect(localStorage.getItem("shiftDnd")).toBe("1");
     expect(sessionStorage.getItem("shiftActive")).toBeNull();
@@ -97,6 +98,7 @@ describe("encerramento e retomada do plantão", () => {
     await act(async () => { mock.handlers.get("sip-reg")?.({ state: "registered" }); });
     await waitFor(() => expect(mock.invoke).toHaveBeenCalledWith("sip_service", { code: "*79" }));
     expect(localStorage.getItem("shiftDnd")).toBeNull();
+    expect(mock.invoke.mock.calls.filter((call) => call[0] === "sip_service").map((call) => call[1]?.code)).toEqual(["*78", "*79"]);
   });
 
   it("encerre localmente e mostra aviso quando o Issabel não confirma *78", async () => {
