@@ -1,4 +1,5 @@
-import { requiresQueuePause, transitionQueueDnd } from "@/lib/queue-dnd";
+import { isQueueServiceTarget, requiresQueuePause, transitionQueueDnd } from "@/lib/queue-dnd";
+import { sendWebService } from "@/lib/service-call";
 import { recoverShiftCount, saveShiftCount } from "@/lib/shift-recovery";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -715,24 +716,6 @@ function Softphone() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  function webServiceCode(ua: any, code: string): Promise<void> {
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const timer = window.setTimeout(() => finish(new Error("O Issabel não confirmou o código de serviço")), 6500);
-      function finish(error?: Error) {
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(timer);
-        if (error) reject(error); else resolve();
-      }
-      try {
-        const session = ua.call(`sip:${code}@${cfgRef.current.domain}`, { mediaConstraints: { audio: true, video: false } });
-        session.on("confirmed", () => { finish(); window.setTimeout(() => session.terminate(), 150); });
-        session.on("failed", () => finish(new Error("O Issabel recusou o código de serviço")));
-      } catch (error) { finish(error instanceof Error ? error : new Error(String(error))); }
-    });
-  }
-
   async function stopWebRegistration(ua: any): Promise<boolean> {
     if (regRef.current !== "registered") { ua.stop(); return true; }
     const confirmed = await new Promise<boolean>((resolve) => {
@@ -748,7 +731,7 @@ function Softphone() {
 
   async function sendService(code: string) {
     if (isNative()) await nInvoke("sip_service", { code });
-    else if (uaRef.current) await webServiceCode(uaRef.current, code);
+    else if (uaRef.current) await sendWebService(uaRef.current, cfgRef.current.domain, code, () => volume);
     else throw new Error("Ramal desconectado");
   }
   async function clearAutomaticShiftDnd() {
@@ -855,6 +838,7 @@ function Softphone() {
   }
   async function call(target = number) {
     target = target.trim();
+    if (isQueueServiceTarget(target)) { setNumber(""); setLog("Use os controles de pausa do Softphone."); return; }
     if (!target || target.length > 32 || callsRef.current.length >= 4 || reg !== "registered") return;
     setCallFailure(null);
     setCallResult(null);
@@ -905,6 +889,7 @@ function Softphone() {
   }
   async function transferCall(callId: string, target: string, replaceCallId?: string) {
     const cleanTarget = target.trim();
+    if (isQueueServiceTarget(cleanTarget)) { setLog("Use os controles de pausa do Softphone."); return; }
     if (!callId || !cleanTarget || reg !== "registered") return;
     setLog("");
     if (native) {
@@ -1576,8 +1561,8 @@ function Softphone() {
             <details className="rounded-lg border border-border px-3 py-2 text-xs text-muted-foreground" open={supervisor}>
               <summary className="cursor-pointer">Gestão</summary>
               <label className="mt-2 flex items-center justify-between text-foreground"><span className="flex items-center gap-2"><ShieldCheck size={13} />Modo supervisor</span><input type="checkbox" checked={supervisor} onChange={(e) => setSup(e.target.checked)} className="accent-[var(--primary)]" /></label>
-              <p className="mt-2 text-foreground">Pausa de fila automática ativa: *461 para pausar e *462 para retornar.</p>
-              <p className="mt-1 text-[10px]">Água, Alimentação, Banheiro, Descanso, Intervalo e fechamento usam pausa + DND. Atendimento mantém apenas *78/*79 e permite discar.</p>
+              <p className="mt-2 text-foreground">Pausa de fila automática ativa pelos controles do Softphone.</p>
+              <p className="mt-1 text-[10px]">Água, Alimentação, Banheiro, Descanso, Intervalo e fechamento usam pausa + DND. Atendimento mantém apenas DND e permite discar.</p>
               {supervisor && (
                 <div className="mt-2 space-y-2 border-t border-border pt-2">
                   <button type="button" onClick={() => setShowCentralPin(true)} className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-primary/20">

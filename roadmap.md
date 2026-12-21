@@ -78,6 +78,8 @@
 - Verificação: 116 testes do aplicativo e 17 testes do motor SIP/áudio passaram; tipos e build OK; telefone 260×440, formulário, aba/PIN e RPCs reais verificados no navegador. O comportamento com Issabel real e a janela .exe continuam na validação Windows acima.
 
 ## Pacote atual
+- [x] Voz original da central em pausa/retorno com áudio separado e sem microfone; aguarda encerramento da gravação com limite de segurança. DND silencioso; comandos ocultos nos avisos, configurações e histórico; discagem manual e transferência para pausa/retorno bloqueadas. 174 testes do aplicativo e 19 do motor passaram; navegador verificou bloqueio e fluxo por motivo.
+- [ ] Validar a gravação original no fone Windows conectado ao Issabel; não há dispositivo de áudio nem acesso à central neste ambiente.
 - [x] Nome atual vinculado à nuvem em todos os cartões, preservando o apelido do posto.
 - [x] Confirmar fechamento (inclusive Alt+F4) sem derrubar ligação por acidente.
 - [x] Recuperar contador do mesmo operador/ramal em até 1 hora, exceto plantão encerrado explicitamente.

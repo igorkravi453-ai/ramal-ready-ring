@@ -200,6 +200,13 @@ pub struct Engine {
 const REG_EXPIRES: u32 = 300;
 const SUB_EXPIRES: u32 = 600;
 
+fn queue_service_target(target: &str) -> bool {
+    let trimmed = target.trim();
+    let peer = trimmed.strip_prefix("sip:").or_else(|| trimmed.strip_prefix("sips:")).unwrap_or(trimmed);
+    let peer: String = peer.split(['@', ';', '?']).next().unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect();
+    matches!(peer.trim_end_matches('#'), "*461" | "*462")
+}
+
 impl Engine {
     pub fn start(cfg: Config, ctl: Arc<MediaCtl>, emit: Emit) -> Result<Arc<Engine>, String> {
         let host = cfg.server.trim().trim_start_matches("sip:").to_string();
@@ -352,7 +359,7 @@ impl Engine {
                 if let Some(c) = i.calls.get_mut(&req.call_id) {
                     if code == 180 || code == 183 {
                         if !c.service { (self.emit)("sip-call", json!({"id": c.call_id, "state": "ringing", "peer": c.peer})); }
-                        if code == 183 && c.media.is_none() && !c.held { self.start_media(c, &m.body); }
+                        if code == 183 && c.media.is_none() && !c.held && (!c.service || queue_service_target(&c.peer)) { self.start_media(c, &m.body); }
                     }
                     if let Some(t) = m.h("to").and_then(tag_of) { c.remote_tag = Some(t); }
                     if c.cancelled { self.send_cancel(&req); }
@@ -427,6 +434,12 @@ impl Engine {
                     let raw = self.build(&ack, None);
                     self.send(&raw, self.server);
                     if c.cancelled { drop(i); self.hangup(Some(&req.call_id)); return; }
+                    if c.service && queue_service_target(&c.peer) {
+                        if let Some((addr, _, _)) = parse_sdp(&m.body) {
+                            if let Some(media) = &c.media { media.update_remote(addr); }
+                            else { self.start_media(c, &m.body); }
+                        }
+                    }
                     if !c.service {
                         if let Some((addr, pt, _)) = parse_sdp(&m.body) {
                             c.pt = pt;
@@ -483,7 +496,11 @@ impl Engine {
         let Some((addr, pt, dtmf_pt)) = parse_sdp(body) else { return };
         let Some(sock) = c.rtp.take() else { return };
         c.pt = pt;
-        c.media = Some(Media::start(sock, addr, pt, dtmf_pt, self.ctl.clone()));
+        c.media = Some(if c.service {
+            let ctl = Arc::new(MediaCtl::new());
+            ctl.speaker.store(self.ctl.speaker.load(Ordering::Relaxed), Ordering::Relaxed);
+            Media::start_receive_only(sock, addr, pt, dtmf_pt, ctl)
+        } else { Media::start(sock, addr, pt, dtmf_pt, self.ctl.clone()) });
     }
 
     fn respond(&self, req: &Msg, src: SocketAddr, code: u16, reason: &str, to_tag: Option<&str>, body: Option<String>) {
@@ -626,6 +643,7 @@ impl Engine {
     }
 
     pub fn call(&self, target: &str, service: bool) -> Result<String, String> {
+        if !service && queue_service_target(target) { return Err("Use os controles de pausa do Softphone.".into()); }
         let mut i = self.inner.lock().unwrap();
         if !i.registered { return Err("Ramal não registrado".into()); }
         if !service && i.calls.values().filter(|c| !c.service).count() >= 4 {
@@ -781,6 +799,7 @@ impl Engine {
 
     /// Transfere uma chamada estabelecida via SIP REFER (direta ou com consulta via Replaces RFC 3891).
     pub fn transfer(&self, call_id: &str, target: &str, replace_call_id: Option<&str>) -> Result<(), String> {
+        if queue_service_target(target) { return Err("Use os controles de pausa do Softphone.".into()); }
         let mut i = self.inner.lock().unwrap();
         if !i.registered { return Err("Ramal não registrado".into()); }
         let refer_to = if let Some(rep_id) = replace_call_id {
@@ -823,17 +842,25 @@ impl Engine {
         Ok(())
     }
 
-    /// Disca *78/*79 sem mostrar chamada e só confirma após o 200 OK do Issabel.
+    /// Serviços ocultos; somente pausa/retorno reproduzem a gravação até BYE ou limite.
     pub fn service_code(self: &Arc<Self>, code: &str) -> Result<(), String> {
         let id = self.call(code, true)?;
-        let deadline = Instant::now() + Duration::from_millis(6000);
+        let mut deadline = Instant::now() + Duration::from_millis(6000);
+        let audible = queue_service_target(code);
+        let mut confirmed = false;
         let result = loop {
-            let outcome = self.inner.lock().unwrap().service_outcomes.get(&id).copied();
+            let (outcome, exists) = {
+                let i = self.inner.lock().unwrap();
+                (i.service_outcomes.get(&id).copied(), i.calls.contains_key(&id))
+            };
             if let Some(ok) = outcome {
-                break if ok { Ok(()) } else { Err("O Issabel recusou o código de serviço".to_string()) };
+                if !ok { break Err("O Issabel recusou a alteração".to_string()); }
+                if !audible { break Ok(()); }
+                if !confirmed { confirmed = true; deadline = Instant::now() + Duration::from_secs(8); }
             }
+            if !exists { break if confirmed { Ok(()) } else { Err("O Issabel não confirmou a alteração".to_string()) }; }
             if Instant::now() >= deadline {
-                break Err("O Issabel não confirmou o código de serviço".to_string());
+                break if confirmed { Ok(()) } else { Err("O Issabel não confirmou a alteração".to_string()) };
             }
             thread::sleep(Duration::from_millis(25));
         };
@@ -1044,6 +1071,47 @@ mod tests {
         assert!(!i.calls[&active].held);
         assert_eq!(i.active_call.as_deref(), Some(active.as_str()));
         assert!(i.calls[&svc].service);
+    }
+
+    #[test]
+    fn manual_queue_codes_are_blocked_but_service_calls_are_allowed() {
+        let e = test_engine();
+        for target in ["*461", "*462", "sip:*462@example.invalid", " *461# "] {
+            assert!(e.call(target, false).is_err());
+            assert!(e.transfer("any", target, None).is_err());
+        }
+        assert!(e.inner.lock().unwrap().calls.is_empty());
+        assert!(e.call("*461", true).is_ok());
+    }
+
+    #[test]
+    fn queue_announcement_waits_for_bye_and_preserves_the_active_call() {
+        for code in ["*461", "*462"] {
+            let e = Arc::new(test_engine());
+            let active = e.call("180402", false).unwrap();
+            establish_outgoing(&e, &active);
+            let worker = e.clone();
+            let handle = thread::spawn(move || worker.service_code(code));
+            let id = loop {
+                let found = e.inner.lock().unwrap().calls.values().find(|c| c.service).map(|c| c.call_id.clone());
+                if let Some(id) = found { break id; }
+                thread::sleep(Duration::from_millis(5));
+            };
+            let body = sdp("127.0.0.1", 14000, &[0]);
+            let response = format!("SIP/2.0 200 OK\r\nCall-ID: {id}\r\nCSeq: 1 INVITE\r\nTo: <sip:{code}@192.168.200.11>;tag=remote\r\nContact: <sip:{code}@192.168.200.11>\r\n\r\n{body}");
+            e.on_response(Msg::parse(&response).unwrap());
+            {
+                let i = e.inner.lock().unwrap();
+                assert!(i.calls[&id].media.is_some());
+                assert!(!i.calls[&active].held);
+                assert_eq!(i.active_call.as_deref(), Some(active.as_str()));
+            }
+            assert!(!handle.is_finished());
+            let bye = format!("BYE sip:2102@127.0.0.1 SIP/2.0\r\nCall-ID: {id}\r\nCSeq: 2 BYE\r\n\r\n");
+            e.on_request(Msg::parse(&bye).unwrap(), e.server);
+            assert!(handle.join().unwrap().is_ok());
+            assert!(!e.inner.lock().unwrap().calls.contains_key(&id));
+        }
     }
 
     #[test]

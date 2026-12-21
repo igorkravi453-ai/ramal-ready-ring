@@ -191,6 +191,15 @@ function serviceCodes() {
   return mock.invoke.mock.calls.filter((call) => call[0] === "sip_service").map((call) => call[1]?.code);
 }
 
+it.each(["*461", "*462"])("não disca manualmente %s nem registra uma chamada", async (code) => {
+  await renderRegisteredStation();
+  fireEvent.change(screen.getByLabelText("Número", { exact: true }), { target: { value: code } });
+  fireEvent.click(screen.getByRole("button", { name: "Ligar" }));
+  await screen.findByText("Use os controles de pausa do Softphone.");
+  expect(mock.invoke.mock.calls.filter(([command]) => command === "sip_call" || command === "sip_service")).toEqual([]);
+  expect(screen.getByLabelText("Número", { exact: true })).toHaveValue("");
+});
+
 it.each(["Água", "Alimentação", "Banheiro", "Descanso", "Intervalo"])("pausa %s e retorna sem esquecer a fila", async (reason) => {
   await renderRegisteredStation();
   fireEvent.click(screen.getByRole("button", { name: "DND OFF" }));
@@ -225,7 +234,7 @@ it("retorno recusado mantém DND e pendência até retry confirmado", async () =
     return command === "sip_audio_levels" ? { speaker: 0, mic: 0 } : undefined;
   });
   fireEvent.click(screen.getByRole("button", { name: "Sair" }));
-  await screen.findByText(/O Issabel não confirmou \*462/);
+  await screen.findByText(/O Issabel não confirmou a alteração/);
   expect(localStorage.getItem("dnd")).toBe("1");
   expect(localStorage.getItem("queuePausePending")).toBe("1");
   mock.invoke.mockImplementation(async (command: string) => command === "sip_audio_levels" ? { speaker: 0, mic: 0 } : undefined);

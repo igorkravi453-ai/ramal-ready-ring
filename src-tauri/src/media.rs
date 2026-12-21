@@ -49,6 +49,14 @@ type Buf = Arc<Mutex<VecDeque<f32>>>;
 
 impl Media {
     pub fn start(sock: UdpSocket, remote: SocketAddr, pt: u8, dtmf_pt: u8, ctl: Arc<MediaCtl>) -> Media {
+        Self::start_mode(sock, remote, pt, dtmf_pt, ctl, false)
+    }
+
+    pub fn start_receive_only(sock: UdpSocket, remote: SocketAddr, pt: u8, dtmf_pt: u8, ctl: Arc<MediaCtl>) -> Media {
+        Self::start_mode(sock, remote, pt, dtmf_pt, ctl, true)
+    }
+
+    fn start_mode(sock: UdpSocket, remote: SocketAddr, pt: u8, dtmf_pt: u8, ctl: Arc<MediaCtl>, receive_only: bool) -> Media {
         let stop = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
         let dtmf: Arc<Mutex<VecDeque<u8>>> = Arc::new(Mutex::new(VecDeque::new()));
@@ -65,7 +73,7 @@ impl Media {
             let (stop, cap, play, in_rate, out_rate) = (stop.clone(), cap.clone(), play.clone(), in_rate.clone(), out_rate.clone());
             thread::spawn(move || {
                 let host = cpal::default_host();
-                let input = host.default_input_device().and_then(|d| build_input(&d, cap, in_rate));
+                let input = if receive_only { None } else { host.default_input_device().and_then(|d| build_input(&d, cap, in_rate)) };
                 let output = host.default_output_device().and_then(|d| build_output(&d, play, out_rate));
                 while !stop.load(Ordering::Relaxed) {
                     thread::sleep(Duration::from_millis(50));
@@ -110,7 +118,7 @@ impl Media {
                         while c.len() > need * 10 { c.pop_front(); }
                         if c.len() >= need { c.drain(..need).collect() } else { vec![0.0; need] }
                     };
-                    let gain = if paused.load(Ordering::Relaxed) || ctl.muted.load(Ordering::Relaxed) { 0.0 } else { ctl.mic.load(Ordering::Relaxed) as f32 / 100.0 };
+                    let gain = if receive_only || paused.load(Ordering::Relaxed) || ctl.muted.load(Ordering::Relaxed) { 0.0 } else { ctl.mic.load(Ordering::Relaxed) as f32 / 100.0 };
                     update_level(&ctl.mic_level, samples_level(&chunk, gain));
                     let pcm = resample(&chunk, 160);
                     let mut p = rtp_header(pt, seq, ts, ssrc, false);
