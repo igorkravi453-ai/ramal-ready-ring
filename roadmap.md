@@ -82,7 +82,7 @@
 - [x] Confirmar fechamento (inclusive Alt+F4) sem derrubar ligação por acidente.
 - [x] Recuperar contador do mesmo operador/ramal em até 1 hora, exceto plantão encerrado explicitamente.
 - [x] Dupla abordagem por motivo implementada com confirmação protegida: Água/Alimentação/Banheiro/Descanso/Intervalo e fechamento/encerramento; Atendimento somente DND e discagem permitida; pendência de pausa preservada em falhas e reabertura. 152 testes passaram e navegador com central simulada verificou configuração, pausa, retorno e discagem.
-- [ ] Equipe configurar/testar pausa e despausa absolutas no Issabel antes de habilitar: Igor confirmou Queue Pause Toggle = *461 e Queue Toggle = *462, que NÃO satisfazem esse contrato. Envio desses códigos fica desligado por padrão; não ativar a confirmação enquanto forem toggles.
+- [x] Igor confirmou teste real: *461 entra em pausa e *462 sai. Exigência de confirmação removida, ativo por padrão em todas as estações inclusive com preferência antiga desligada; Atendimento preservado sem pausa de fila. 153 testes passaram; navegador com central simulada confirmou *461/*78, *79/*462 e discagem em Atendimento; tipos OK.
 - [ ] Validar entrada/saída do DND e entrega da fila Least Recent no Windows/Issabel real. DND não confirma despausa de agente pausado automaticamente; depende da equipe e da central real.
 
 - Verificação v0.8.9: 136 testes aprovados, tipos OK, navegador com transporte simulado confirmou recuperação, X/Alt+F4, cancelar e nomes. RPCs reais verificados em transação desfeita (mesma identidade, expiração, contador monotônico e encerramento). Windows/Issabel real pendente.

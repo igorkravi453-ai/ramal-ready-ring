@@ -111,8 +111,6 @@ function Softphone() {
   const [alertVol, setAlertVol] = useState(100);
   const [semaforo, setSemaforo] = useState<Semaforo>(DEFAULT_SEMAFORO);
   const [dndReason, setDndReason] = useState("");
-  const [queueConfigured, setQueueConfigured] = useState(false);
-  const queueConfiguredRef = useRef(false);
   const queuePending = useRef(false);
   const [askReason, setAskReason] = useState(false);
   const [native, setNative] = useState(false);
@@ -357,8 +355,6 @@ function Softphone() {
     setDnd(localStorage.getItem("dnd") === "1");
     setDndSince(Number(localStorage.getItem("dndSince")) || null);
     setSupervisor(localStorage.getItem("supervisor") === "1");
-    setQueueConfigured(localStorage.getItem("queueCommandsConfirmed") === "1");
-    queueConfiguredRef.current = localStorage.getItem("queueCommandsConfirmed") === "1";
     queuePending.current = localStorage.getItem("queuePausePending") === "1";
     setDndReason(localStorage.getItem("dndReason") || "");
     setSingleCallMode(localStorage.getItem("singleCallMode") !== "0");
@@ -1042,11 +1038,11 @@ function Softphone() {
   async function sendDndTransition(next: boolean, reason = "", forceQueue = false) {
     const required = next ? forceQueue || requiresQueuePause(reason) : queuePending.current;
     // Guarda inclusive uma tentativa parcial; somente retorno confirmado limpa.
-    if (next && required && queueConfiguredRef.current) {
+    if (next && required) {
       queuePending.current = true;
       localStorage.setItem("queuePausePending", "1");
     }
-    await transitionQueueDnd(next, sendService, required, queueConfiguredRef.current);
+    await transitionQueueDnd(next, sendService, required);
     if (!next) {
       queuePending.current = false;
       localStorage.removeItem("queuePausePending");
@@ -1580,11 +1576,8 @@ function Softphone() {
             <details className="rounded-lg border border-border px-3 py-2 text-xs text-muted-foreground" open={supervisor}>
               <summary className="cursor-pointer">Gestão</summary>
               <label className="mt-2 flex items-center justify-between text-foreground"><span className="flex items-center gap-2"><ShieldCheck size={13} />Modo supervisor</span><input type="checkbox" checked={supervisor} onChange={(e) => setSup(e.target.checked)} className="accent-[var(--primary)]" /></label>
-              <label className="mt-2 flex items-start gap-2 text-foreground">
-                <input type="checkbox" checked={queueConfigured} disabled={dndBusy || closing || endingShift || queuePending.current} onChange={(e) => { queueConfiguredRef.current = e.target.checked; setQueueConfigured(e.target.checked); localStorage.setItem("queueCommandsConfirmed", e.target.checked ? "1" : "0"); }} />
-                <span>Confirmo: *461 pausa e *462 despausa todas as filas, sem alternância nem login/logoff.</span>
-              </label>
-              <p className="mt-1 text-[10px]">Não ative se a central mostra Queue Pause Toggle / Queue Toggle: não são pausa e despausa separadas. A equipe precisa configurar e testar ações absolutas. Atendimento mantém apenas *78/*79 e permite discar; as demais pausas e o fechamento usam proteção dupla após confirmação.</p>
+              <p className="mt-2 text-foreground">Pausa de fila automática ativa: *461 para pausar e *462 para retornar.</p>
+              <p className="mt-1 text-[10px]">Água, Alimentação, Banheiro, Descanso, Intervalo e fechamento usam pausa + DND. Atendimento mantém apenas *78/*79 e permite discar.</p>
               {supervisor && (
                 <div className="mt-2 space-y-2 border-t border-border pt-2">
                   <button type="button" onClick={() => setShowCentralPin(true)} className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-primary/20">

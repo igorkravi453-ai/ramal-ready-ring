@@ -54,7 +54,6 @@ beforeEach(() => {
   localStorage.setItem("sipcfg", JSON.stringify({ user: "2000", domain: "example.invalid", login: "2000", password: "", ws: "" }));
   localStorage.setItem("operatorName", "Betânia");
   sessionStorage.setItem("shiftActive", "1");
-  localStorage.setItem("queueCommandsConfirmed", "1");
 });
 
 afterEach(() => {
@@ -246,14 +245,18 @@ it("ao reabrir após fechamento automático retoma fila pendente", async () => {
   expect(localStorage.getItem("dnd")).toBe("0");
 });
 
-it("sem configuração confirmada mantém proteção DND e não envia pausa perigosa", async () => {
-  localStorage.removeItem("queueCommandsConfirmed");
+it.each([null, "0", "1"])("pausa por padrão com preferência antiga %s, sem confirmar configurações", async (legacy) => {
+  if (legacy !== null) localStorage.setItem("queueCommandsConfirmed", legacy);
   await renderRegisteredStation();
   fireEvent.click(screen.getByRole("button", { name: "DND OFF" }));
   fireEvent.click(screen.getByRole("button", { name: "Banheiro Fora da sala" }));
-  await screen.findByText(/Confirme nas configurações que \*461 pausa/);
-  expect(serviceCodes()).toEqual(["*78"]);
+  await waitFor(() => expect(serviceCodes()).toEqual(["*461", "*78"]));
   expect(localStorage.getItem("dnd")).toBe("1");
+  expect(localStorage.getItem("queuePausePending")).toBe("1");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Sair" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Sair" }));
+  await waitFor(() => expect(serviceCodes()).toEqual(["*461", "*78", "*79", "*462"]));
+  expect(localStorage.getItem("dnd")).toBe("0");
   expect(localStorage.getItem("queuePausePending")).toBeNull();
 });
 
