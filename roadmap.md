@@ -1,4 +1,5 @@
 # Pacote aprovado
+- [x] Painel do Operador preenche a janela redimensionável; mínimo de 300×480, conferido no navegador com 20 colegas em 300×480, 370×570 e 756×650, inclusive ao reduzir novamente. Seis testes do painel aprovados; redimensionamento nativo depende da validação no Windows.
 - [x] Contar chamadas recebidas somente após 5 segundos conectadas.
 - [x] Caixa variada de emojis e Painel do Operador flutuante opcional.
 - [x] Remetente e horário no registro de mensagens; remover filtro de alertas.

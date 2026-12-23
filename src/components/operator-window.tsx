@@ -12,7 +12,7 @@ export async function openOperatorWindow() {
   const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   const existing = await WebviewWindow.getByLabel("operator");
   if (existing) { await existing.unminimize(); await existing.show(); await existing.setFocus(); return; }
-  new WebviewWindow("operator", { url: "/?view=operator", title: "Painel do Operador", width: 370, height: 570, minWidth: 300, minHeight: 440, decorations: false, alwaysOnTop: true, dragDropEnabled: false });
+  new WebviewWindow("operator", { url: "/?view=operator", title: "Painel do Operador", width: 370, height: 570, minWidth: 300, minHeight: 480, resizable: true, decorations: false, alwaysOnTop: true, dragDropEnabled: false });
 }
 export async function closeOperatorWindow() {
   if (!isNative()) return;

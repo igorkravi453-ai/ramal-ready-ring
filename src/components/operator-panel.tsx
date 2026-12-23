@@ -77,9 +77,9 @@ export function OperatorPanelModal({
     : "";
 
   return (
-    <div className={standalone ? "h-screen w-full bg-background" : floating ? "fixed z-50 w-[350px] max-w-[calc(100vw-16px)]" : "fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-3 backdrop-blur-sm"} style={floating && !standalone ? { left: position.x, top: position.y } : undefined}>
-      <div className="flex max-h-[92vh] w-full max-w-sm flex-col gap-3 overflow-y-auto rounded-2xl border border-border bg-card p-4">
-        <div className={`flex items-center justify-between ${floating ? "cursor-move touch-none" : ""}`} onPointerDown={(e) => {
+    <div className={standalone ? "h-screen w-full overflow-hidden bg-card" : floating ? "fixed z-50 w-[350px] max-w-[calc(100vw-16px)]" : "fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-3 backdrop-blur-sm"} style={floating && !standalone ? { left: position.x, top: position.y } : undefined}>
+      <div className={standalone ? "flex h-full w-full min-w-0 flex-col gap-2 overflow-hidden border border-border bg-card p-3" : "flex max-h-[92vh] w-full max-w-sm flex-col gap-3 overflow-y-auto rounded-2xl border border-border bg-card p-4"}>
+        <div className={`flex shrink-0 items-center justify-between ${floating ? "cursor-move touch-none" : ""}`} onPointerDown={(e) => {
           if (!floating || (e.target as HTMLElement).closest("button")) return;
           if (standalone && isNative()) { void import("@tauri-apps/api/window").then(({ getCurrentWindow }) => getCurrentWindow().startDragging()); return; }
           drag.current = { x: position.x, y: position.y, startX: e.clientX, startY: e.clientY }; e.currentTarget.setPointerCapture(e.pointerId);
@@ -95,7 +95,8 @@ export function OperatorPanelModal({
           </div>
         </div>
 
-        <section className="rounded-xl border border-primary/30 bg-primary/10 p-2.5">
+        <div className={standalone ? "flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto compact-history" : "contents"}>
+        <section className="shrink-0 rounded-xl border border-primary/30 bg-primary/10 p-2.5">
           <p className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-primary">
             <Clock size={11} /> Último atendimento{activePeer ? ` · ${activePeer}` : ""}
           </p>
@@ -124,7 +125,7 @@ export function OperatorPanelModal({
           )}
         </section>
 
-        <section className="space-y-1.5">
+        <section className={standalone ? "flex min-h-[120px] flex-1 flex-col gap-1.5" : "space-y-1.5"}>
           <p className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
             <MessageSquare size={11} /> Recado rápido para colega
           </p>
@@ -137,8 +138,8 @@ export function OperatorPanelModal({
               Nenhum outro operador online no plantão.
             </p>
           ) : (
-            <form onSubmit={handleSend} className="space-y-2">
-              <div className="flex flex-wrap gap-1">
+            <form onSubmit={handleSend} className={standalone ? "flex min-h-0 flex-1 flex-col gap-2" : "space-y-2"}>
+              <div className={standalone ? "flex min-h-0 flex-1 content-start flex-wrap gap-1 overflow-y-auto compact-history" : "flex flex-wrap gap-1"}>
                 {colleagues.map((c) => {
                   const active = c.ext === effectiveTarget;
                   const dot = c.state === "idle" ? "bg-success" : c.state === "busy" ? "bg-primary" : c.state === "dnd" ? (isPhysicalDndReason(c.reason) ? "bg-away" : "bg-desk") : "bg-warning";
@@ -147,16 +148,16 @@ export function OperatorPanelModal({
                       type="button"
                       key={c.ext}
                       onClick={() => setTargetExt(c.ext)}
-                      className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${active ? "border-primary bg-primary/15 font-medium text-foreground" : "border-border bg-secondary/40 text-muted-foreground hover:text-foreground"}`}
+                      className={`flex max-w-full shrink-0 items-center gap-1 self-start rounded-lg border px-2 py-1 text-[11px] transition ${active ? "border-primary bg-primary/15 font-medium text-foreground" : "border-border bg-secondary/40 text-muted-foreground hover:text-foreground"}`}
                     >
                       <span className={`h-1.5 w-1.5 rounded-full ${dot}`} />
-                      <span>{c.name}</span>
-                      <span className="text-[9px] opacity-75">({c.ext})</span>
+                      <span className="min-w-0 truncate">{c.name}</span>
+                      <span className="shrink-0 text-[9px] opacity-75">({c.ext})</span>
                     </button>
                   );
                 })}
               </div>
-              <div className="flex gap-1.5">
+              <div className="flex shrink-0 gap-1.5">
                 <EmojiBox onSelect={(emoji) => setText((cur) => (cur + emoji).slice(0, INTERACTION_MAX_PAYLOAD))} />
                 <input
                   value={text}
@@ -178,7 +179,8 @@ export function OperatorPanelModal({
             </form>
           )}
         </section>
-        <NoticeRequestForm token={shiftToken} />
+        <div className="shrink-0"><NoticeRequestForm token={shiftToken} /></div>
+        </div>
       </div>
     </div>
   );
