@@ -287,11 +287,6 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
           </button>
         )}
         {isEditing && editError && <p role="alert" className="mt-1 text-[9px] text-destructive">{editError}</p>}
-        {!isEditing && lastSent && <div className="mt-1 rounded-md bg-secondary/40 px-1.5 py-1 text-[9px]">
-          <p className="truncate" title={lastSent.payload}>Último: {lastSent.payload || (lastSent.kind === "nudge" ? "Cutucada" : "Aviso")}</p>
-          <p className="truncate text-muted-foreground" title={`${lastSent.senderName} (${lastSent.senderExt})`}>{lastSent.senderName || lastSent.senderExt} ({lastSent.senderExt}) · {new Date(lastSent.createdAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</p>
-          <p className={pendingAck ? "text-warning" : "text-success"}>{pendingAck ? "Aguardando ciência" : "Ciente"}</p>
-        </div>}
         {!isEditing && intervalDnd && (
           <div className="mt-1 flex items-center justify-between gap-1 rounded-md bg-interval/10 px-1.5 py-1 text-[10px] text-interval">
             <span className="flex min-w-0 items-center gap-1">
