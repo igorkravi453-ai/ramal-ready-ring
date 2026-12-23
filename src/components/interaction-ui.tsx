@@ -239,7 +239,7 @@ export function InteractionModal({
 
         {lastSent && (
           <div className="flex items-center justify-between rounded-lg border border-border bg-secondary/40 px-2.5 py-1.5 text-[10px] text-muted-foreground">
-            <span className="truncate">Último: {interactionSummary(lastSent)}</span>
+            <span className="min-w-0"><span className="block truncate">Último: {interactionSummary(lastSent)}</span><span className="block truncate">{lastSent.senderName || lastSent.senderExt} ({lastSent.senderExt}) · {new Date(lastSent.createdAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</span></span>
             <span className={`shrink-0 font-medium ${lastSent.acknowledgedAt ? "text-success" : "text-warning"}`}>
               {lastSent.acknowledgedAt
                 ? `Ciente ${new Date(lastSent.acknowledgedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`

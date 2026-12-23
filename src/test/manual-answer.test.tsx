@@ -39,7 +39,7 @@ async function startManualCall() {
   await act(async () => { mock.handlers.get("sip-call")?.({ id: "incoming1", state: "incoming", peer: "180702" }); });
 }
 describe("atendimento manual do SAC", () => {
-  it("abre a janela mesmo no modo chamada única, toca, atende e fecha ao terminar", async () => {
+  it("abre a janela mesmo no modo chamada única, toca, atende e mantém rediscagem ao terminar", async () => {
     await startManualCall();
     expect(mock.ring).toHaveBeenCalledWith(100);
     expect(mock.open).toHaveBeenCalledWith(true);
@@ -49,6 +49,9 @@ describe("atendimento manual do SAC", () => {
     await act(async () => { mock.handlers.get("sip-call")?.({ id: "incoming1", state: "active" }); });
     expect(mock.close).not.toHaveBeenCalled();
     await act(async () => { mock.handlers.get("sip-call")?.({ id: "incoming1", state: "ended" }); });
+    expect(mock.close).not.toHaveBeenCalled();
+    expect(mock.open).toHaveBeenCalledWith(true);
+    await act(async () => { mock.handlers.get("call-action")?.({ type: "dismissResult" }); });
     expect(mock.close).toHaveBeenCalled();
   });
   it("recusar interrompe o toque e solicita encerrar a chamada", async () => {

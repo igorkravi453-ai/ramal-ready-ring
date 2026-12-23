@@ -137,7 +137,7 @@ export async function winAction(a: "minimize" | "maximize" | "close") {
   const w = getCurrentWindow();
   if (a === "minimize") await w.minimize();
   else if (a === "maximize") await w.toggleMaximize();
-  else { if (w.label === "main") { await closeMonitor().catch(() => {}); await closeCallWindow().catch(() => {}); } await w.close(); }
+  else { if (w.label === "main") { await closeMonitor().catch(() => {}); await closeCallWindow().catch(() => {}); const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow"); await (await WebviewWindow.getByLabel("operator"))?.close().catch(() => {}); } await w.close(); }
 }
 
 /** Intercepta X, Alt+F4 e fechamento pela barra do Windows somente na janela principal. */

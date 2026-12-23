@@ -1,3 +1,4 @@
+import { operatorNameError } from "@/lib/operator-identity";
 import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2, X, Minus, Square, MessageSquare, MessageSquareOff, MessageSquareText, Megaphone, ArrowUpDown, Pencil, KeyRound, AlertTriangle, Check, Headphones, GripVertical, LifeBuoy, SkipForward } from "lucide-react";
 import { stationDisplayName, callDurationAlert, formatDndReasonStatus, formatDuration, freshCloud, intervalStatus, isEditableElement, isIntervalDndReason, isPhysicalDndReason, mergeContactsWithCloud, orderContacts, reorderStation, resolveStationPresence, resolveStationSince, spyListenCode, trafficLight, type AuditContact, type Presence } from "@/lib/softphone";
@@ -64,7 +65,6 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
   contacts: Contact[]; pres: Record<string, Presence>; presSince: Record<string, number>; dndReasons?: Record<string, string>; aa?: Record<string, boolean>; activeCalls?: Record<string, number>; callsAnswered?: Record<string, number>; stationOrder?: string[]; stationAliases?: Record<string, string>; cloudLive?: boolean; senderExt?: string; senderName?: string; now: number; semaforo: Semaforo;
   onCall: (ext: string) => void; onSpyNext?: () => void; spyActive?: boolean; onAdd: () => void; onRemove: (id: string) => void; onOrderChange?: (order: string[]) => void; onRename?: (ext: string, alias: string) => void; registered: boolean; fill?: boolean;
 }) {
-  const [filter, setFilter] = useState<"all" | "alert">("all");
   const [interactTarget, setInteractTarget] = useState<Contact | null>(null);
   const [organizing, setOrganizing] = useState(false);
   const [dragExt, setDragExt] = useState<string | null>(null);
@@ -72,7 +72,12 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
   const dragStateRef = useRef<{ ext: string; label: string; over: string | null } | null>(null);
   const orderArgsRef = useRef<{ stationOrder: string[]; visibleExts: string[]; onOrderChange: ((order: string[]) => void) | undefined }>({ stationOrder, visibleExts: [], onOrderChange });
+  useEffect(() => {
+    try { setEditedNames(JSON.parse(localStorage.getItem("stationNameOverrides") || "{}")); } catch { /* Ignore invalid local labels. */ }
+  }, []);
   const [editingExt, setEditingExt] = useState<string | null>(null);
+  const [editError, setEditError] = useState("");
+  const [editedNames, setEditedNames] = useState<Record<string, { name: string; operator: string }>>({});
   const [editValue, setEditValue] = useState("");
   const [showPinModal, setShowPinModal] = useState(false);
   const [showNoticeModal, setShowNoticeModal] = useState(false);
@@ -127,13 +132,7 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
     };
   }, [dragExt]);
   const sosExts = new Set(supAlerts.alerts.filter((a) => a.kind === "sos_call").map((a) => a.ext));
-  const list = ordered.filter((c) => {
-    if (filter === "all") return true;
-    const st = p(c);
-    const since = presSince[c.ext];
-    const isLong = st === "busy" && !!since && callDurationAlert(now - since) !== "normal";
-    return ["dnd", "busy", "ringing"].includes(st) || aa[c.ext] === false || isLong || sosExts.has(c.ext);
-  });
+  const list = ordered;
   const inCall = counts.busy + counts.ringing;
   const light = trafficLight(counts.busy, semaforo.green, semaforo.yellow);
   const lightCls = { green: "bg-success", yellow: "bg-warning", red: "bg-destructive animate-pulse" }[light];
@@ -149,16 +148,25 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
   function startEdit(c: Contact, currentLabel: string) {
     if (organizing || !onRename) return;
     setEditingExt(c.ext);
-    setEditValue(currentLabel === c.ext ? "" : currentLabel);
+    setEditValue(""); setEditError("");
   }
   function commitEdit(ext: string) {
+    const error = operatorNameError(editValue);
+    if (error) { setEditError(error); return; }
+    const operator = contacts.find((c) => c.ext === ext)?.operatorName || "";
+    setEditedNames((cur) => {
+      const next = { ...cur, [ext]: { name: editValue.trim(), operator } };
+      localStorage.setItem("stationNameOverrides", JSON.stringify(next));
+      return next;
+    });
     onRename?.(ext, editValue.trim());
     setEditingExt(null);
   }
 
   const card = (c: Contact) => {
     const st = p(c);
-    const displayName = stationDisplayName(stationAliases[c.ext] || c.name, c.operatorName, c.ext);
+    const savedEdit = editedNames[c.ext];
+    const displayName = savedEdit && savedEdit.operator === (c.operatorName || "") ? savedEdit.name : stationDisplayName(stationAliases[c.ext] || c.name, c.operatorName, c.ext);
     const dndReason = dndReasons[c.ext] || "";
     const awayDnd = st === "dnd" && isPhysicalDndReason(dndReason);
     const intervalDnd = st === "dnd" && isIntervalDndReason(dndReason);
@@ -278,6 +286,12 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
             </span>
           </button>
         )}
+        {isEditing && editError && <p role="alert" className="mt-1 text-[9px] text-destructive">{editError}</p>}
+        {!isEditing && lastSent && <div className="mt-1 rounded-md bg-secondary/40 px-1.5 py-1 text-[9px]">
+          <p className="truncate" title={lastSent.payload}>Último: {lastSent.payload || (lastSent.kind === "nudge" ? "Cutucada" : "Aviso")}</p>
+          <p className="truncate text-muted-foreground" title={`${lastSent.senderName} (${lastSent.senderExt})`}>{lastSent.senderName || lastSent.senderExt} ({lastSent.senderExt}) · {new Date(lastSent.createdAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</p>
+          <p className={pendingAck ? "text-warning" : "text-success"}>{pendingAck ? "Aguardando ciência" : "Ciente"}</p>
+        </div>}
         {!isEditing && intervalDnd && (
           <div className="mt-1 flex items-center justify-between gap-1 rounded-md bg-interval/10 px-1.5 py-1 text-[10px] text-interval">
             <span className="flex min-w-0 items-center gap-1">
@@ -329,7 +343,6 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-1 text-[10px]">
-          {(["all", "alert"] as const).map((f) => <button key={f} onClick={() => setFilter(f)} className={`rounded-md px-1.5 py-1 ${filter === f ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-secondary"}`}>{f === "all" ? "Todos" : "Alertas"}</button>)}
           {onOrderChange && (
             <button onClick={() => { setOrganizing((v) => !v); setEditingExt(null); }} aria-label={organizing ? "Concluir organização" : "Organizar posições"} title="Fixar e organizar a posição das estações" className={`flex items-center gap-0.5 rounded-md px-1.5 py-1 font-medium ${organizing ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary hover:text-foreground"}`}>
               <ArrowUpDown size={11} />{organizing ? "Concluir" : "Organizar"}

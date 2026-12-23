@@ -302,7 +302,7 @@ describe("regra de ausência da sala, ranking do plantão, mural de condomínio 
     };
     const rank = buildShiftRanking(cloud, 10_000, { "2105": "Lucas Sup" });
     expect(rank.map((r) => [r.ext, r.name, r.callsAnswered])).toEqual([
-      ["2105", "Lucas Sup · Lucas", 14],
+      ["2105", "Lucas", 14],
       ["2102", "Igor", 7],
     ]);
   });
@@ -457,7 +457,7 @@ describe("nome do operador vinculado ao servidor", () => {
     const cloud = cloudFromRpc([{ ext: "2001", operator_name: "Betânia", state: "idle", age_ms: 0, state_age_ms: 0 }], 100000);
     const contact = mergeContactsWithCloud([{ id: "one", name: "2001", ext: "2001", blf: true }], cloud, 100000)[0]!;
     expect(stationDisplayName(contact.name, contact.operatorName, contact.ext)).toBe("Betânia");
-    expect(stationDisplayName("Estc. 01", contact.operatorName, contact.ext)).toBe("Estc. 01 · Betânia");
+    expect(stationDisplayName("Estc. 01", contact.operatorName, contact.ext)).toBe("Betânia");
     cloud["2001"]!.name = "Igor";
     expect(mergeContactsWithCloud([contact], cloud, 100000)[0]?.operatorName).toBe("Igor");
     expect(mergeContactsWithCloud([contact], cloud, 200000)[0]?.operatorName).toBeUndefined();

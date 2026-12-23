@@ -1,4 +1,8 @@
-import { useState } from "react";
+import { EmojiBox } from "@/components/emoji-box";
+import { isNative } from "@/lib/native-sip";
+import { NoticeRequestForm, NoticeRequestReview } from "@/components/notice-requests";
+import { clampCallPosition, readCallPosition, saveCallPosition } from "@/lib/call-position";
+import { useEffect, useRef, useState } from "react";
 import { BellRing, Clock, Megaphone, MessageSquare, Phone, Send, Trash2, Trophy, Users, X } from "lucide-react";
 import { buildShiftRanking, formatDuration, formatRelativeAge, isPhysicalDndReason, type CloudPresence } from "@/lib/softphone";
 import { INTERACTION_MAX_PAYLOAD, sendOperatorInteraction } from "@/lib/interactions";
@@ -18,7 +22,9 @@ export function OperatorPanelModal({
   canCall,
   onCall,
   onClose,
+  onFloat, onDock, floating = false, standalone = false, shiftToken = null,
 }: {
+  onFloat?: () => void; onDock?: () => void; floating?: boolean; standalone?: boolean; shiftToken?: string | null;
   ownExt: string;
   ownName: string;
   cloudItems: Record<string, CloudPresence>;
@@ -31,6 +37,9 @@ export function OperatorPanelModal({
   onCall: (ext: string) => void;
   onClose: () => void;
 }) {
+  const [position, setPosition] = useState({ x: 20, y: 20 });
+  const drag = useRef<{ x: number; y: number; startX: number; startY: number } | null>(null);
+  useEffect(() => { const saved = readCallPosition("webOperatorPosition"); if (saved) setPosition(clampCallPosition(saved, { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }, { width: 350, height: 540 })); }, []);
   const colleagues = buildShiftRanking(cloudItems, now, aliases).filter((c) => c.ext !== ownExt);
   const [targetExt, setTargetExt] = useState(colleagues[0]?.ext || "");
   const [text, setText] = useState("");
@@ -68,15 +77,22 @@ export function OperatorPanelModal({
     : "";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-3 backdrop-blur-sm">
+    <div className={standalone ? "h-screen w-full bg-background" : floating ? "fixed z-50 w-[350px] max-w-[calc(100vw-16px)]" : "fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-3 backdrop-blur-sm"} style={floating && !standalone ? { left: position.x, top: position.y } : undefined}>
       <div className="flex max-h-[92vh] w-full max-w-sm flex-col gap-3 overflow-y-auto rounded-2xl border border-border bg-card p-4">
-        <div className="flex items-center justify-between">
+        <div className={`flex items-center justify-between ${floating ? "cursor-move touch-none" : ""}`} onPointerDown={(e) => {
+          if (!floating || (e.target as HTMLElement).closest("button")) return;
+          if (standalone && isNative()) { void import("@tauri-apps/api/window").then(({ getCurrentWindow }) => getCurrentWindow().startDragging()); return; }
+          drag.current = { x: position.x, y: position.y, startX: e.clientX, startY: e.clientY }; e.currentTarget.setPointerCapture(e.pointerId);
+        }} onPointerMove={(e) => { if (!drag.current) return; const d = drag.current; setPosition(clampCallPosition({ x: d.x + e.clientX - d.startX, y: d.y + e.clientY - d.startY }, { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }, { width: 350, height: 540 })); }} onPointerUp={() => { if (drag.current) { saveCallPosition("webOperatorPosition", position); drag.current = null; } }} onPointerCancel={() => { drag.current = null; }}>
           <h2 className="flex items-center gap-1.5 font-display text-base font-semibold text-foreground">
             <Users size={16} className="text-primary" /> Painel do Operador
           </h2>
+          <div className="flex items-center gap-1">
+          {(onFloat || onDock) && <button type="button" aria-label={floating ? "Voltar painel para tela principal" : "Abrir painel em janela flutuante"} onClick={floating ? onDock : onFloat} className="rounded px-1.5 py-1 text-[10px] text-primary">{floating ? "Acoplar" : "Flutuar"}</button>}
           <button aria-label="Fechar painel do operador" onClick={onClose} className="text-muted-foreground hover:text-foreground">
             <X size={18} />
           </button>
+          </div>
         </div>
 
         <section className="rounded-xl border border-primary/30 bg-primary/10 p-2.5">
@@ -141,6 +157,7 @@ export function OperatorPanelModal({
                 })}
               </div>
               <div className="flex gap-1.5">
+                <EmojiBox onSelect={(emoji) => setText((cur) => (cur + emoji).slice(0, INTERACTION_MAX_PAYLOAD))} />
                 <input
                   value={text}
                   maxLength={INTERACTION_MAX_PAYLOAD}
@@ -161,6 +178,7 @@ export function OperatorPanelModal({
             </form>
           )}
         </section>
+        <NoticeRequestForm token={shiftToken} />
       </div>
     </div>
   );
@@ -420,6 +438,7 @@ export function NoticeBoardModal({
           </button>
         </div>
 
+        <NoticeRequestReview />
         <form onSubmit={submit} className="space-y-2 rounded-xl border border-border bg-secondary/30 p-3">
           <div className="grid grid-cols-2 gap-2">
             <label className="block text-[11px] text-muted-foreground">

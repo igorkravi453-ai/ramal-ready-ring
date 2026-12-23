@@ -272,7 +272,7 @@ export function formatRelativeAge(ageMs: number): string {
 }
 
 /** Auditoria ao vivo via Lovable Cloud (HTTPS / Realtime). */
-export const APP_VERSION = "0.8.9";
+export const APP_VERSION = "0.9.0";
 export const CLOUD_HEARTBEAT_MS = 20_000;
 export const CLOUD_TTL_MS = 50_000;
 export const CLOUD_AUTO_RECORD_RETENTION_MS = 24 * 60 * 60_000;
@@ -436,7 +436,7 @@ export function stationDisplayName(label: string, operator: string | undefined, 
   const name = operator?.trim();
   if (!name || name === ext) return base || ext;
   if (!base || base === ext || base.toLocaleLowerCase() === name.toLocaleLowerCase()) return name;
-  return `${base} · ${name}`;
+  return name;
 }
 
 /** Une os contatos salvos pelo supervisor com todas as estações ativas na nuvem (zero cadastro manual). */

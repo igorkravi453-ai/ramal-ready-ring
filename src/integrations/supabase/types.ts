@@ -42,6 +42,43 @@ export type Database = {
         }
         Relationships: []
       }
+      notice_requests: {
+        Row: {
+          condo_id: string
+          created_at: string
+          id: string
+          message: string
+          operator_ext: string
+          operator_name: string
+          reviewed_at: string | null
+          source_token: string
+          status: string
+        }
+        ComputedFields: never
+        Insert: {
+          condo_id?: string
+          created_at?: string
+          id?: string
+          message: string
+          operator_ext: string
+          operator_name: string
+          reviewed_at?: string | null
+          source_token: string
+          status?: string
+        }
+        Update: {
+          condo_id?: string
+          created_at?: string
+          id?: string
+          message?: string
+          operator_ext?: string
+          operator_name?: string
+          reviewed_at?: string | null
+          source_token?: string
+          status?: string
+        }
+        Relationships: []
+      }
       operator_interactions: {
         Row: {
           acknowledged_at: string | null
@@ -206,6 +243,56 @@ export type Database = {
         }
         Relationships: []
       }
+      shift_transfer_attempts: {
+        Row: {
+          attempts: number
+          ext: string
+          since: string
+        }
+        ComputedFields: never
+        Insert: {
+          attempts?: number
+          ext: string
+          since?: string
+        }
+        Update: {
+          attempts?: number
+          ext?: string
+          since?: string
+        }
+        Relationships: []
+      }
+      shift_transfers: {
+        Row: {
+          calls_answered: number
+          claimed_at: string | null
+          code: string
+          expires_at: string
+          id: string
+          operator_name: string
+          source_token: string
+        }
+        ComputedFields: never
+        Insert: {
+          calls_answered: number
+          claimed_at?: string | null
+          code: string
+          expires_at?: string
+          id?: string
+          operator_name: string
+          source_token: string
+        }
+        Update: {
+          calls_answered?: number
+          claimed_at?: string | null
+          code?: string
+          expires_at?: string
+          id?: string
+          operator_name?: string
+          source_token?: string
+        }
+        Relationships: []
+      }
       softphone_feedback: {
         Row: {
           app_version: string
@@ -352,6 +439,11 @@ export type Database = {
         Args: { p_current_pin: string; p_new_pin: string }
         Returns: boolean
       }
+      claim_shift_transfer: {
+        Args: { p_code: string; p_ext: string; p_name: string; p_token: string }
+        Returns: number
+      }
+      create_shift_transfer: { Args: { p_token: string }; Returns: string }
       delete_resident_contact: {
         Args: { p_peer: string; p_pin: string }
         Returns: undefined
@@ -376,6 +468,18 @@ export type Database = {
           name: string
           peer: string
           updated_at: string
+        }[]
+      }
+      list_notice_requests: {
+        Args: { p_pin?: string; p_token?: string }
+        Returns: {
+          condo_id: string
+          created_at: string
+          id: string
+          message: string
+          operator_ext: string
+          operator_name: string
+          status: string
         }[]
       }
       list_operator_presence: {
@@ -463,6 +567,15 @@ export type Database = {
         Args: { p_ext: string; p_name: string; p_token: string }
         Returns: number
       }
+      review_notice_request: {
+        Args: {
+          p_approve: boolean
+          p_hours?: number
+          p_id: string
+          p_pin: string
+        }
+        Returns: boolean
+      }
       save_resident_contact: {
         Args: {
           p_apartment: string
@@ -493,6 +606,10 @@ export type Database = {
           p_name: string
           p_token: string
         }
+        Returns: boolean
+      }
+      submit_notice_request: {
+        Args: { p_condo: string; p_message: string; p_token: string }
         Returns: boolean
       }
       submit_softphone_feedback: {

@@ -240,5 +240,5 @@ export function useLastContact(peer: string, minDigits = 2): LastContact | null 
     };
   }, [normalized, minDigits]);
 
-  return info;
+  return info?.peer === normalized ? info : null;
 }

@@ -107,29 +107,31 @@ export function CallResultCard({
   onDial,
   onDismiss,
   compact = false,
+  inline = false,
 }: {
   result: CallResult;
   enabled: boolean;
   onDial: (peer: string) => void;
   onDismiss: () => void;
   compact?: boolean;
+  inline?: boolean;
 }) {
   return (
-    <div role="status" className={`${compact ? "h-full" : "mt-0.5"} flex min-h-0 w-full items-center gap-1.5 rounded-xl border border-warning/45 bg-secondary px-2 py-1`}>
+    <div role="status" className={`${inline ? "h-5 max-w-[135px] px-1 py-0.5 gap-1" : compact ? "h-full px-2 py-1 gap-1.5" : "mt-0.5 px-2 py-1 gap-1.5"} flex min-h-0 w-full items-center rounded-xl border border-warning/45 bg-secondary`}>
       <div className="min-w-0 flex-1">
-        <p className="truncate font-display text-xs font-semibold text-foreground">{result.peer}</p>
-        <p className={`truncate text-[10px] ${result.failed ? "text-destructive" : "text-muted-foreground"}`} title={result.label}>{result.label}</p>
+        <p className={`${inline ? "text-[9px]" : "text-xs"} truncate font-display font-semibold text-foreground`}>{result.peer}</p>
+        <p hidden={inline} className={`truncate text-[10px] ${result.failed ? "text-destructive" : "text-muted-foreground"}`} title={result.label}>{result.label}</p>
       </div>
       <button
         disabled={!enabled}
         aria-label="Tentar novamente"
         title="Ligar de novo para o mesmo número"
         onClick={() => onDial(result.peer)}
-        className="flex h-7 shrink-0 items-center gap-1 rounded-lg bg-success px-2 text-[10px] font-semibold text-success-foreground transition hover:bg-success/90 disabled:opacity-40"
+        className={`${inline ? "h-4 px-1 text-[8px]" : "h-7 px-2 text-[10px]"} flex shrink-0 items-center gap-1 rounded-lg bg-success font-semibold text-success-foreground transition hover:bg-success/90 disabled:opacity-40`}
       >
         <Phone size={12} /> {compact ? "Rediscar" : "Ligar"}
       </button>
-      <button aria-label="Fechar resultado da chamada" onClick={onDismiss} className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-card hover:text-foreground">
+      <button aria-label="Fechar resultado da chamada" onClick={onDismiss} className={`${inline ? "h-4 w-4" : "h-7 w-7"} flex shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-card hover:text-foreground`}>
         <X size={13} />
       </button>
     </div>
@@ -198,6 +200,7 @@ function FloatingCallBody({ state, now, onAction }: {
             <Plus size={12} />
           </button>
         )}
+        {selected && state.result && state.calls.every((c) => c.state === "held") && !newDial && <CallResultCard compact inline result={state.result} enabled={state.registered} onDial={(peer) => onAction({ type: "dial", target: peer })} onDismiss={() => onAction({ type: "dismissResult" })} />}
         {state.lastContact && (
           <button
             aria-label="Ver último atendimento"
@@ -235,6 +238,7 @@ function FloatingCallBody({ state, now, onAction }: {
               <p className={`truncate text-[10px] leading-tight ${callState === "held" ? "text-warning" : "text-muted-foreground"}`}>
                 {CALL_LABEL[selected.state]}{historyNumber(selected.peer) !== selected.peer ? ` · ${historyNumber(selected.peer)}` : ""}
               </p>
+              {state.lastContact && <p className="truncate text-[9px] text-primary" title={`${state.lastContact.operatorName} (${state.lastContact.operatorExt})`}>Último: {state.lastContact.operatorName || state.lastContact.operatorExt} ({state.lastContact.operatorExt})</p>}
               {isSpyCall && callState === "active" && (
                 <button aria-label="Alternar chamada em escuta" onClick={sendSpyNext} className={`mt-0.5 rounded px-1.5 py-0.5 text-[9px] font-semibold ${dtmfFlash ? "bg-primary text-primary-foreground" : "bg-primary/15 text-primary"}`}>
                   {dtmfFlash ? "Sinal * enviado…" : "* · Próxima chamada"}

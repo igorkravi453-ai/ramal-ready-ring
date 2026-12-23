@@ -23,7 +23,7 @@ vi.mock("@/lib/native-sip", () => ({
   closeCallWindow: vi.fn(),
   winAction: mock.close,
 }));
-vi.mock("@/lib/shift-recovery", () => ({ recoverShiftCount: mock.recover, saveShiftCount: mock.save }));
+vi.mock("@/lib/shift-recovery", () => ({ recoverShiftCount: mock.recover, saveShiftCount: mock.save, withShiftDeadline: async (operation: Promise<unknown>) => operation, createShiftTransfer: vi.fn(async () => "7462"), claimShiftTransfer: vi.fn(async () => 27) }));
 vi.mock("@/lib/cloud-presence", () => ({
   publishOperatorPresence: mock.publish,
   useCloudPresenceMonitor: () => ({ items: {}, live: false }),
@@ -78,6 +78,7 @@ describe("encerramento e retomada do plantão", () => {
   it("recusa chamadas, confirma *78, desregistra e remove somente o DND automático ao voltar", async () => {
     await renderRegisteredStation();
     fireEvent.click(screen.getByRole("button", { name: "Encerrar plantão" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirmar encerramento" }));
     await screen.findByText("Plantão encerrado");
 
     const commands = mock.invoke.mock.calls.map((call) => ({ command: call[0] as string, args: call[1] as Record<string, unknown> | undefined }));
@@ -110,6 +111,7 @@ describe("encerramento e retomada do plantão", () => {
       return undefined;
     });
     fireEvent.click(screen.getByRole("button", { name: "Encerrar plantão" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirmar encerramento" }));
     await screen.findByText(/Plantão encerrado no aplicativo, mas o Issabel não confirmou/);
     expect(mock.publish).toHaveBeenCalledWith(expect.objectContaining({ state: "offline" }));
     expect(localStorage.getItem("shiftDnd")).toBe("1");
@@ -160,6 +162,7 @@ describe("proteção e recuperação do plantão", () => {
     localStorage.setItem("shiftRecoveryToken", "existing-token");
     await renderRegisteredStation();
     fireEvent.click(screen.getByRole("button", { name: "Encerrar plantão" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirmar encerramento" }));
     await screen.findByText("Plantão encerrado");
     expect(mock.save).toHaveBeenCalledWith("existing-token", "2000", "Betânia", 0, true);
     expect(localStorage.getItem("shiftRecoveryToken")).toBeNull();
@@ -280,4 +283,49 @@ it("reabrir preserva pausa manual e sua pendência sem despausar sozinho", async
   fireEvent.click(screen.getByRole("button", { name: "Sair" }));
   await waitFor(() => expect(localStorage.getItem("queuePausePending")).toBeNull());
   expect(serviceCodes()).toEqual(["*79", "*462"]);
+});
+
+it("pedir encerramento e cancelar não encerra nem desconecta", async () => {
+  await renderRegisteredStation();
+  fireEvent.click(screen.getByRole("button", { name: "Encerrar plantão" }));
+  await screen.findByRole("dialog", { name: "Tem certeza que deseja encerrar o plantão?" });
+  fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+  expect(mock.invoke).not.toHaveBeenCalledWith("sip_unregister");
+  expect(sessionStorage.getItem("shiftActive")).toBe("1");
+});
+
+it("uma chamada só conta uma vez e somente após cinco segundos conectada", async () => {
+  localStorage.setItem("callsAnswered", "0");
+  await renderRegisteredStation();
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    await act(async () => {
+      mock.handlers.get("sip-call")?.({ id: "short", peer: "180001", state: "incoming" });
+      mock.handlers.get("sip-call")?.({ id: "short", peer: "180001", state: "active" });
+      await vi.advanceTimersByTimeAsync(4999);
+      mock.handlers.get("sip-call")?.({ id: "short", state: "ended" });
+    });
+    expect(localStorage.getItem("callsAnswered")).toBe("0");
+    await act(async () => {
+      mock.handlers.get("sip-call")?.({ id: "long", peer: "180002", state: "incoming" });
+      mock.handlers.get("sip-call")?.({ id: "long", peer: "180002", state: "active" });
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(localStorage.getItem("callsAnswered")).toBe("1");
+    await act(async () => {
+      mock.handlers.get("sip-call")?.({ id: "long", state: "held" });
+      mock.handlers.get("sip-call")?.({ id: "long", state: "active" });
+      await vi.advanceTimersByTimeAsync(5000);
+      mock.handlers.get("sip-call")?.({ id: "long", state: "ended" });
+    });
+    expect(localStorage.getItem("callsAnswered")).toBe("1");
+  } finally { vi.useRealTimers(); }
+});
+
+it("recusa identificação com números sem registrar o ramal", async () => {
+  sessionStorage.clear(); render(<Page />);
+  fireEvent.change(await screen.findByLabelText("Nome do operador"), { target: { value: "Igor 2100" } });
+  fireEvent.click(screen.getByRole("button", { name: "Iniciar plantão" }));
+  await screen.findByText(/Use somente seu nome/);
+  expect(mock.invoke).not.toHaveBeenCalledWith("sip_register", expect.anything());
 });

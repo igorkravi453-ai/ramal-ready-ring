@@ -172,5 +172,13 @@ export function useTeamNotices(enabled = true) {
     };
   }, [enabled]);
 
+  useEffect(() => {
+    if (!enabled) return;
+    const nextExpiry = Math.min(...notices.flatMap((n) => n.expiresAt !== null ? [n.expiresAt] : []));
+    if (!Number.isFinite(nextExpiry)) return;
+    const timer = window.setTimeout(() => setNotices((cur) => cur.filter((n) => isNoticeVisible(n, Date.now()))), Math.min(2147483647, Math.max(0, nextExpiry - Date.now())));
+    return () => window.clearTimeout(timer);
+  }, [notices, enabled]);
+
   return notices;
 }

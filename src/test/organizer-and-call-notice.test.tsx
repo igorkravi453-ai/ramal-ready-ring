@@ -94,8 +94,13 @@ describe("organizador por pointer events e aviso do mural na janela flutuante", 
       onTop: true,
     };
 
-    render(<WebFloatingCall state={state} now={Date.now()} onAction={vi.fn()} onDock={() => {}} />);
-    expect(screen.queryByRole("button", { name: "Tentar novamente" })).not.toBeInTheDocument();
+    const onAction = vi.fn();
+    render(<WebFloatingCall state={state} now={Date.now()} onAction={onAction} onDock={() => {}} />);
+    expect(screen.getByRole("button", { name: "Tentar novamente" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Tentar novamente" }));
+    expect(onAction).toHaveBeenCalledWith({ type: "dial", target: "180402" });
+    fireEvent.click(screen.getByRole("button", { name: "Fechar resultado da chamada" }));
+    expect(onAction).toHaveBeenCalledWith({ type: "dismissResult" });
     expect(screen.getByText("180000")).toBeVisible();
   });
 
@@ -118,4 +123,21 @@ describe("organizador por pointer events e aviso do mural na janela flutuante", 
     fireEvent.click(screen.getByRole("button", { name: "Fechar resultado da chamada" }));
     expect(onAction).toHaveBeenCalledWith({ type: "dismissResult" });
   });
+});
+it("edita sem preencher nome anterior e mantém apenas o nome novo", () => {
+  const onRename = vi.fn();
+  const contacts = [{ id: "one", name: "Sub Lider", operatorName: "João", ext: "2100", blf: true }];
+  const props = { contacts, pres: { "2100": "idle" as const }, presSince: {}, now: Date.now(), semaforo: DEFAULT_SEMAFORO, onCall: vi.fn(), onAdd: vi.fn(), onRemove: vi.fn(), onRename, registered: true };
+  const { unmount } = render(<OpsPanel {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: "Renomear João" }));
+  const field = screen.getByRole("textbox");
+  expect(field).toHaveValue("");
+  fireEvent.change(field, { target: { value: "Igor" } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(onRename).toHaveBeenCalledWith("2100", "Igor");
+  expect(screen.getByRole("button", { name: "Renomear Igor" })).toBeInTheDocument();
+  unmount();
+  render(<OpsPanel {...props} />);
+  expect(screen.getByRole("button", { name: "Renomear Igor" })).toBeInTheDocument();
+  localStorage.removeItem("stationNameOverrides");
 });

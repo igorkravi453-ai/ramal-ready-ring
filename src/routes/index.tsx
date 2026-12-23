@@ -1,6 +1,8 @@
+import { operatorNameError, qualifiesAnsweredCall } from "@/lib/operator-identity";
+import { OperatorWindowView, openOperatorWindow, closeOperatorWindow, type OperatorPanelState } from "@/components/operator-window";
 import { isQueueServiceTarget, requiresQueuePause, transitionQueueDnd } from "@/lib/queue-dnd";
 import { sendWebService } from "@/lib/service-call";
-import { recoverShiftCount, saveShiftCount } from "@/lib/shift-recovery";
+import { withShiftDeadline, createShiftTransfer, claimShiftTransfer, recoverShiftCount, saveShiftCount } from "@/lib/shift-recovery";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { AudioLevelControl } from "@/components/audio-level-control";
@@ -29,9 +31,9 @@ import { OperatorAlertBanner } from "@/components/interaction-ui";
 import { MuralDrawerPanel, MuralTab, OperatorPanelModal, RankingDrawerPanel, RankingTab } from "@/components/operator-panel";
 import { TransferModal } from "@/components/transfer-popover";
 
-type Search = { view?: "monitor" | "call" | "drawer"; owner?: "main" | "call" };
+type Search = { view?: "monitor" | "call" | "drawer" | "operator"; owner?: "main" | "call" };
 export const Route = createFileRoute("/")({
-  validateSearch: (s: Record<string, unknown>): Search => (s["view"] === "monitor" ? { view: "monitor" } : s["view"] === "call" ? { view: "call" } : s["view"] === "drawer" ? { view: "drawer", owner: s["owner"] === "call" ? "call" : "main" } : {}),
+  validateSearch: (s: Record<string, unknown>): Search => (s["view"] === "operator" ? { view: "operator" } : s["view"] === "monitor" ? { view: "monitor" } : s["view"] === "call" ? { view: "call" } : s["view"] === "drawer" ? { view: "drawer", owner: s["owner"] === "call" ? "call" : "main" } : {}),
   head: () => ({
     meta: [
       { title: "Softphone SIP — Issabel" },
@@ -47,6 +49,7 @@ export const Route = createFileRoute("/")({
 
 function Page() {
   const { view, owner } = Route.useSearch();
+  if (view === "operator") return <OperatorWindowView />;
   if (view === "monitor") return <MonitorView />;
   if (view === "call") return <CallWindowView />;
   if (view === "drawer") return <AttachedDrawerView owner={owner || "main"} />;
@@ -102,6 +105,7 @@ function Softphone() {
   const [showCentralPin, setShowCentralPin] = useState(false);
   const [onTop, setOnTopState] = useState(false);
   const [singleCallMode, setSingleCallMode] = useState(true);
+  const manualPopupOpened = useRef(false);
   const [manualPopupId, setManualPopupId] = useState<string | null>(null);
   const stopRingRef = useRef<() => void>(() => {});
   const [operatorName, setOperatorName] = useState("");
@@ -129,6 +133,11 @@ function Softphone() {
   const [reaction, setReaction] = useState<OperatorInteraction | null>(null);
   const [callsAnswered, setCallsAnswered] = useState(0);
   const [startingShift, setStartingShift] = useState(false);
+  const [confirmEnd, setConfirmEnd] = useState(false);
+  const [transferCode, setTransferCode] = useState("");
+  const [importCode, setImportCode] = useState("");
+  const [closeError, setCloseError] = useState("");
+  const [operatorFloating, setOperatorFloating] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const [closing, setClosing] = useState(false);
   const recoveryToken = useRef<string | null>(null);
@@ -150,6 +159,8 @@ function Softphone() {
   const rankLeaveRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const muralLeaveRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const countedCalls = useRef(new Set<string>());
+  const countTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const dialInputRef = useRef<HTMLInputElement>(null);
   const lastPasteAtRef = useRef(0);
   const failTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -207,14 +218,13 @@ function Softphone() {
     }
     if (found && found.state !== "active" && state === "active") {
       const entry = historyRef.current.find((h) => h.callId === id);
-      if (entry && entry.connectedAt === null && entry.direction === "incoming" && isTrackablePeer(entry.peer)) {
-        setCallsAnswered((n) => {
-          const nextCount = n + 1;
-          localStorage.setItem("callsAnswered", String(nextCount));
-          return nextCount;
-        });
-      }
       storeHistory(connectHistory(historyRef.current, id, Date.now()));
+      if (entry?.connectedAt === null && entry.direction === "incoming" && isTrackablePeer(entry.peer)) {
+        countTimers.current.set(id, setTimeout(() => {
+          countTimers.current.delete(id);
+          if (callsRef.current.some((c) => c.id === id)) countAnswered(id, Date.now());
+        }, 5000));
+      }
       void flashWindow(false);
     }
     const next = found
@@ -222,6 +232,13 @@ function Softphone() {
       : [...cur, { id, peer: peer || "Desconhecido", state, startedAt: Date.now() }];
     storeCalls(next);
   }
+  function countAnswered(id: string, at: number) {
+    const entry = historyRef.current.find((h) => h.callId === id);
+    if (!entry || countedCalls.current.has(id) || !isTrackablePeer(entry.peer) || !qualifiesAnsweredCall(entry.direction, entry.connectedAt, at)) return;
+    countedCalls.current.add(id);
+    setCallsAnswered((n) => { localStorage.setItem("callsAnswered", String(n + 1)); return n + 1; });
+  }
+  useEffect(() => () => { countTimers.current.forEach(clearTimeout); }, []);
   function notifyCallFailure(peer: string, fail: SipFailureInfo) {
     setCallFailure({ peer, label: fail.label });
     busyAlert(alertRef.current);
@@ -234,6 +251,9 @@ function Softphone() {
     const existing = callsRef.current.find((c) => c.id === id);
     const fail = rawFail ? formatSipFailure(rawFail.code, rawFail.phrase) : null;
     if (!existing) return;
+    countAnswered(id, endedAt);
+    clearTimeout(countTimers.current.get(id));
+    countTimers.current.delete(id);
     storeHistory(finishHistory(historyRef.current, id, endedAt, fail));
     const peerForResult = entry?.peer || existing.peer;
     const connectedForResult = entry ? entry.connectedAt !== null : existing.state === "active" || existing.state === "held";
@@ -339,8 +359,7 @@ function Softphone() {
         const parsed = cfgSchema.safeParse(JSON.parse(saved));
         if (parsed.success) {
           setCfg(parsed.data); setSavedCfg(parsed.data);
-          if (!initialName) initialName = parsed.data.user || parsed.data.login;
-          if (!savedOff && !sessionActive) {
+          if (!savedOff && (!sessionActive || operatorNameError(initialName) !== null)) {
             initialOff = Date.now();
             endedManually = false;
           } else if (!savedOff) {
@@ -554,6 +573,7 @@ function Softphone() {
   async function confirmMainClose() {
     if (closing || callsRef.current.length > 0 || endingShift || startingShift || dndBusyRef.current) return;
     setClosing(true);
+    setCloseError("");
     try {
       if (recoveryToken.current && offDuty === null) {
         await saveShiftCount(recoveryToken.current, ownExt, operatorDisplayName, callsAnswered);
@@ -566,17 +586,18 @@ function Softphone() {
         applyDnd(true, manualDnd ? dndReason : "Atendimento");
         if (!manualDnd) localStorage.setItem("shiftDnd", "1");
         await sendDndTransition(true, "", true);
+        if (callsRef.current.length > 0) throw new Error("Uma chamada chegou. Termine o atendimento antes de fechar.");
         const stopped = await nInvoke<boolean>("sip_unregister");
         if (!stopped) throw new Error("O Issabel não confirmou a desconexão. Tente fechar novamente.");
         setReg("off"); regRef.current = "off";
-        await publishOperatorPresence({ ext: ownExt, name: operatorDisplayName, state: "offline", reason: "", aa: autoRef.current, activeCalls: 0, callsAnswered: 0 });
+        await withShiftDeadline(publishOperatorPresence({ ext: ownExt, name: operatorDisplayName, state: "offline", reason: "", aa: autoRef.current, activeCalls: 0, callsAnswered: 0 }));
       }
       allowClose.current = true;
       await winAction("close");
     } catch (error) {
       allowClose.current = false;
       setLog(String(error));
-      setConfirmClose(false);
+      setCloseError(String(error));
     } finally { setClosing(false); }
   }
 
@@ -643,6 +664,19 @@ function Softphone() {
   useEffect(() => { if (native && supervisor) nEmit("monitor-state", monRef.current); }, [native, supervisor, contacts, stationOrder, stationAliases, pres, presSince, reg, spyActive, semaforo, onTop, cloudMonitor.items, cloudMonitor.live, cloudLiveness, dnd, dndReason, autoAnswer, offDuty, operatorDisplayName, callsAnswered]);
 
   // Janela flutuante independente de chamadas (quando Modo chamada única está desmarcado).
+  const operatorPanelState: OperatorPanelState = { ownExt, ownName: operatorDisplayName || ownExt, cloudItems: cloudMonitor.items, aliases: stationAliases, messagingEnabled, lastContact, activePeer: lastContactPeer, now, canCall: reg === "registered" && calls.length < 4, shiftToken: recoveryToken.current };
+  const operatorPanelRef = useRef(operatorPanelState); operatorPanelRef.current = operatorPanelState;
+  useEffect(() => {
+    if (native && operatorFloating) void nEmit("operator-state", operatorPanelState);
+  }, [native, operatorFloating, cloudMonitor.items, stationAliases, messagingEnabled, lastContact, lastContactPeer, now, reg, calls.length, operatorDisplayName]);
+  useEffect(() => {
+    if (!native) return;
+    const offs = [nListen("operator-ready", () => { void nEmit("operator-state", operatorPanelRef.current); }), nListen<{ type: "dial" | "dock"; ext?: string }>("operator-action", (a) => {
+      if (a.type === "dock") { setOperatorFloating(false); setShowOpPanel(true); void closeOperatorWindow(); }
+      else if (a.ext) dialRef.current(a.ext);
+    })];
+    return () => { offs.forEach((o) => { void o.then((off) => off()); }); };
+  }, [native]);
   const onlineColleagues = buildShiftRanking(cloudMonitor.items, now, stationAliases)
     .filter((c) => c.ext !== ownExt)
     .map((c) => ({ ext: c.ext, name: c.name }));
@@ -685,11 +719,13 @@ function Softphone() {
     return undefined;
   }, [autoAnswer, dnd, ringingIds, alertVol]);
   useEffect(() => {
+    if (manualPopupId) manualPopupOpened.current = true;
     if (manualPopupId && !calls.some((c) => c.id === manualPopupId)) setManualPopupId(null);
-  }, [manualPopupId, calls]);
+    if (!callResult && calls.length === 0) manualPopupOpened.current = false;
+  }, [manualPopupId, calls, callResult]);
   useEffect(() => {
     if (!native) return;
-    if (floatingEnabled && (calls.length > 0 || (!singleCallMode && callResult !== null))) {
+    if ((floatingEnabled || manualPopupOpened.current) && (calls.length > 0 || ((!singleCallMode || manualPopupOpened.current) && callResult !== null))) {
       void openCallWindow(true);
     }
     else void closeCallWindow();
@@ -698,7 +734,7 @@ function Softphone() {
     if (native && reg === "registered") void nInvoke("sip_set_dnd", { enabled: dnd }).catch(() => {});
   }, [native, reg, dnd]);
   useEffect(() => {
-    if (native && floatingEnabled && (calls.length > 0 || callResult !== null)) void nEmit("call-state", callWinRef.current);
+    if (native && (floatingEnabled || manualPopupOpened.current) && (calls.length > 0 || callResult !== null)) void nEmit("call-state", callWinRef.current);
   }, [native, floatingEnabled, calls, callResult, selectedId, muted, reg, lastContact, resident, activeCondoNotice, dismissedNoticeKey, teamNotices, cloudMonitor.items]);
   useEffect(() => {
     if (!isNative()) return;
@@ -942,7 +978,7 @@ function Softphone() {
     if (!shouldSendDialerDtmf(singleCallMode, dialing, spyActive, k) || !sendCallDigit(k)) setNumber((n) => (n + k).slice(0, 32));
   }
 
-  const modalOpen = confirmClose || showCfg || showHistory || showDirectory || showCentralPin || showOpPanel || showTransfer || newC || pinFor !== null || askReason;
+  const modalOpen = confirmEnd || confirmClose || showCfg || showHistory || showDirectory || showCentralPin || showOpPanel || showTransfer || newC || pinFor !== null || askReason;
   const callFnRef = useRef(call);
   callFnRef.current = call;
   useEffect(() => {
@@ -1046,12 +1082,19 @@ function Softphone() {
     } catch (error) { setLog(String(error)); }
     finally { dndBusyRef.current = false; setDndBusy(false); }
   }
-  async function endShift() {
+  async function endShift(transfer = false) {
+    setConfirmEnd(false);
     if (callsRef.current.length > 0 || endingShift || dndBusyRef.current) return;
     setEndingShift(true);
     recoveryEnding.current = true;
     if (recoveryToken.current) {
-      try { await saveShiftCount(recoveryToken.current, ownExt, operatorDisplayName, callsAnswered, true); }
+      try {
+        if (transfer) {
+          await saveShiftCount(recoveryToken.current, ownExt, operatorDisplayName, callsAnswered);
+          setTransferCode(await createShiftTransfer(recoveryToken.current));
+        }
+        await saveShiftCount(recoveryToken.current, ownExt, operatorDisplayName, callsAnswered, true);
+      }
       catch (error) { setLog(String(error)); recoveryEnding.current = false; setEndingShift(false); return; }
       recoveryToken.current = null;
       localStorage.removeItem("shiftRecoveryToken");
@@ -1111,14 +1154,18 @@ function Softphone() {
   async function startShift() {
     if (startingShift) return;
     const chosen = shiftName.trim();
-    if (!chosen) { setShiftErr("Informe seu nome para iniciar o plantão"); return; }
+    const nameError = operatorNameError(chosen);
+    if (nameError) { setShiftErr(nameError); return; }
     setShiftErr("");
     setStartingShift(true);
     let recovered: number | null = null;
     const ext = (cfg.user || cfg.login).trim();
     let token = recoveryToken.current;
     try {
-      if (token) recovered = await recoverShiftCount(token, ext, chosen);
+      if (importCode.trim()) {
+        token = crypto.randomUUID();
+        recovered = await claimShiftTransfer(importCode.trim(), chosen, ext, token);
+      } else if (token) recovered = await recoverShiftCount(token, ext, chosen);
       else if (!localStorage.getItem("offDuty") && !localStorage.getItem("shiftRecoveryMigrated")
         && chosen.toLocaleLowerCase() === (localStorage.getItem("operatorName") || "").trim().toLocaleLowerCase()) {
         // Primeira atualização: importar o contador legado, sem prometer recuperar chamada ativa.
@@ -1133,6 +1180,7 @@ function Softphone() {
       localStorage.setItem("shiftRecoveryMigrated", "1");
     } catch (error) { setShiftErr(String(error)); setStartingShift(false); return; }
     setStartingShift(false);
+    setImportCode(""); setTransferCode("");
     setOperatorName(chosen); localStorage.setItem("operatorName", chosen);
     sessionStorage.setItem("shiftActive", "1");
     setCallsAnswered(recovered ?? 0);
@@ -1189,12 +1237,8 @@ function Softphone() {
     localStorage.setItem("alertVol", String(alertVol));
     const next = checked.data;
     setCfg(next); setSavedCfg(next); localStorage.setItem("sipcfg", JSON.stringify(next));
-    if (!operatorName && (next.user || next.login)) {
-      const fallback = next.user || next.login;
-      setOperatorName(fallback); localStorage.setItem("operatorName", fallback);
-    }
     setCfgErr(""); setShowCfg(false);
-    if (!offDuty && operatorName.trim() && operatorName !== next.user && operatorName !== next.login) {
+    if (!offDuty && operatorNameError(operatorName) === null) {
       sessionStorage.setItem("shiftActive", "1"); connect(next);
     } else if (!offDuty) { setOffDuty(Date.now()); setShiftEndedManually(false); }
   }
@@ -1274,7 +1318,7 @@ function Softphone() {
               <button
                 aria-label="Painel do operador"
                 title="Painel do operador: último atendimento e recados"
-                onClick={() => setShowOpPanel(true)}
+                onClick={() => { setShowOpPanel(true); if (native && operatorFloating) void openOperatorWindow(); }}
                 className={`relative ${iconBtn}`}
               >
                 <Users size={14} />
@@ -1286,7 +1330,7 @@ function Softphone() {
                   {!showPanel && counts.dnd > 0 && <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-away" />}
                 </button>
               )}
-              <button aria-label="Encerrar plantão" title={endingShift ? "Encerrando e desregistrando…" : "Encerrar plantão"} onClick={() => void endShift()} disabled={busyCall || endingShift || dndBusy || startingShift} className={`${iconBtn} hover:text-destructive disabled:opacity-40`}><LogOut size={14} className={endingShift ? "animate-pulse" : ""} /></button>
+              <button aria-label="Encerrar plantão" title={endingShift ? "Encerrando e desregistrando…" : "Encerrar plantão"} onClick={() => setConfirmEnd(true)} disabled={busyCall || endingShift || dndBusy || startingShift} className={`${iconBtn} hover:text-destructive disabled:opacity-40`}><LogOut size={14} className={endingShift ? "animate-pulse" : ""} /></button>
               <button aria-label="Configurações" title="Configurações (PIN)" onClick={openCfg} className={iconBtn}><Settings size={14} /></button>
             </header>
 
@@ -1389,13 +1433,13 @@ function Softphone() {
                   {spyDtmfFlash ? "Sinal * enviado…" : "* · Próxima chamada"}
                 </button>
               )}
-              {(singleCallMode || !busyCall) && (
+              {(
                 <LastContactStrip info={lastContact} ownExt={ownExt} now={now} canCall={reg === "registered" && calls.length < 4} onCallColleague={(ext) => void call(ext)} />
               )}
               <input ref={dialInputRef} value={number} maxLength={32} onChange={(e) => setNumber(e.target.value.replace(/[^0-9*#+]/g, ""))} onPaste={(e) => { const raw = e.clipboardData.getData("text/plain") || e.clipboardData.getData("text"); const clean = sanitizeDialPaste(raw); if (clean) { e.preventDefault(); lastPasteAtRef.current = Date.now(); setNumber(clean); } }} onKeyDown={(e) => { if (e.key === "*" && spyActive) { e.preventDefault(); keyTone("*", volume); sendCallDigit("*"); return; } if (e.key === "Enter" && number.trim()) { e.preventDefault(); void call(); } }}
                 placeholder={selected || dialing ? "Discar apto / ramal · Enter liga" : "Digite o número"} aria-label={selected || dialing ? "Número da nova linha" : "Número"}
                 className="h-7 w-full bg-transparent text-center font-display text-base tracking-wider text-foreground outline-none placeholder:text-[11px] placeholder:text-muted-foreground" />
-              {callResult && singleCallMode && calls.length === 0 && (
+              {callResult && singleCallMode && (calls.length === 0 || calls.every((c) => c.state === "held")) && (
                 <CallResultCard result={callResult} enabled={reg === "registered"} onDial={(peer) => void call(peer)} onDismiss={() => setCallResult(null)} />
               )}
               {callFailure && (
@@ -1478,6 +1522,7 @@ function Softphone() {
                   />
                 </label>
                 {shiftErr && <p className="text-[11px] text-destructive">{shiftErr}</p>}
+                <input aria-label="Código de troca de estação (opcional)" value={importCode} maxLength={4} inputMode="numeric" onChange={(e) => setImportCode(e.target.value.replace(/\D/g, ""))} placeholder="Código de troca (opcional)" className="w-full max-w-[230px] rounded-lg border border-input bg-secondary px-3 py-1.5 text-sm" />
                 <button onClick={() => void startShift()} disabled={startingShift} className="flex items-center gap-2 rounded-xl bg-success px-5 py-2.5 text-sm font-medium text-success-foreground shadow-lg transition active:scale-95"><Phone size={16} /> {startingShift ? "Consultando plantão…" : "Iniciar plantão"}</button>
               </div>
             )}
@@ -1519,7 +1564,7 @@ function Softphone() {
               onCall={(ext) => dialRef.current(ext)} onSpyNext={() => { keyTone("*", volume); sendCallDigit("*"); }} onAdd={() => setNewC(true)} onRemove={(id) => saveContacts(contacts.filter((c) => c.id !== id))} onOrderChange={saveStationOrder} onRename={saveStationAlias} />
           )}
         </div>
-        {!native && floatingEnabled && (busyCall || (!singleCallMode && callResult !== null)) && (
+        {!native && (floatingEnabled || manualPopupOpened.current) && (busyCall || ((!singleCallMode || manualPopupOpened.current) && callResult !== null)) && (
           <WebFloatingCall state={callWinState} now={now} onAction={(a) => callActionRef.current(a)} onDock={() => changeSingleCallMode(true)} />
         )}
 
@@ -1641,15 +1686,34 @@ function Softphone() {
             <DialogTitle>Fechar o Softphone?</DialogTitle>
             <DialogDescription>{busyCall ? "Há chamada em andamento. Termine o atendimento antes de fechar." : "O ramal será desconectado. Seus atendimentos poderão ser recuperados ao entrar com o mesmo nome nesta estação em até 1 hora. Encerrar plantão zera o próximo turno."}</DialogDescription>
             <div className="flex flex-wrap justify-end gap-2">
-              <Button ref={closeCancel} variant="outline" disabled={closing} onClick={() => setConfirmClose(false)}>Continuar no Softphone</Button>
+              {closeError && <p role="alert" className="text-xs text-destructive">{closeError}</p>}
+              <Button ref={closeCancel} variant="outline" disabled={closing} onClick={() => { setCloseError(""); setConfirmClose(false); }}>Continuar no Softphone</Button>
               <Button variant="destructive" disabled={busyCall || closing || startingShift || endingShift || dndBusy} onClick={() => void confirmMainClose()}>{closing ? "Salvando…" : "Salvar e fechar"}</Button>
             </div>
           </DialogContent>
         </Dialog>
+        <Dialog open={confirmEnd} onOpenChange={setConfirmEnd}>
+          <DialogContent className="max-w-sm">
+            <DialogTitle>Tem certeza que deseja encerrar o plantão?</DialogTitle>
+            <DialogDescription>Encerrar inicia o próximo plantão com zero atendimentos. Para levar seu total a outra estação, escolha Trocar de estação.</DialogDescription>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button variant="outline" onClick={() => setConfirmEnd(false)}>Cancelar</Button>
+              <Button variant="outline" onClick={() => void endShift(true)}>Trocar de estação</Button>
+              <Button variant="destructive" onClick={() => void endShift()}>Confirmar encerramento</Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+        {transferCode && <Dialog open onOpenChange={(open) => { if (!open) setTransferCode(""); }}>
+          <DialogContent className="max-w-sm"><DialogTitle>Código de troca de estação</DialogTitle><DialogDescription>Informe o mesmo nome e este código na nova estação. Uso único, válido por 1 hora.</DialogDescription><p className="text-center font-display text-3xl font-bold tracking-widest">{transferCode}</p><Button onClick={() => setTransferCode("")}>Entendi</Button></DialogContent>
+        </Dialog>}
         {newC && <ContactModal onClose={() => setNewC(false)} onAdd={(c) => { saveContacts([...contacts, c]); setNewC(false); }} />}
         {showCentralPin && <CentralPinModal onClose={() => setShowCentralPin(false)} />}
-        {showOpPanel && (
+        {showOpPanel && !(native && operatorFloating) && (
           <OperatorPanelModal
+            floating={operatorFloating}
+            onFloat={() => { setOperatorFloating(true); if (native) void openOperatorWindow(); }}
+            onDock={() => { setOperatorFloating(false); if (native) void closeOperatorWindow(); }}
+            shiftToken={recoveryToken.current}
             ownExt={ownExt}
             ownName={operatorDisplayName || ownExt}
             cloudItems={cloudMonitor.items}

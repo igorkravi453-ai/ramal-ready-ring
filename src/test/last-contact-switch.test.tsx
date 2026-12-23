@@ -1,0 +1,21 @@
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+const mock = vi.hoisted(() => ({ rpc: vi.fn() }));
+vi.mock("@/integrations/supabase/client", () => ({ supabase: { rpc: mock.rpc } }));
+import { useLastContact } from "@/lib/cloud-extras";
+beforeEach(() => vi.useFakeTimers());
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks(); });
+it("não oferece o operador do número anterior durante uma nova consulta lenta", async () => {
+  mock.rpc.mockResolvedValueOnce({ data: [{ peer: "180001", operator_ext: "2100", operator_name: "Igor", direction: "incoming", duration_sec: 20, age_ms: 1000 }], error: null });
+  const { result, rerender } = renderHook(({ peer }) => useLastContact(peer), { initialProps: { peer: "180001" } });
+  await act(async () => { await vi.advanceTimersByTimeAsync(220); });
+  expect(result.current?.operatorExt).toBe("2100");
+  let resolve: ((value: unknown) => void) | undefined;
+  mock.rpc.mockImplementationOnce(() => new Promise((r) => { resolve = r; }));
+  rerender({ peer: "180002" });
+  expect(result.current).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(220); });
+  expect(result.current).toBeNull();
+  await act(async () => { resolve?.({ data: [{ peer: "180002", operator_ext: "2101", operator_name: "João", duration_sec: 20, age_ms: 1000 }], error: null }); });
+  expect(result.current?.operatorExt).toBe("2101");
+});
