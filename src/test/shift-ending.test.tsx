@@ -1,8 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType } from "react";
+import type { CloudPresence } from "@/lib/softphone";
 
 const mock = vi.hoisted(() => ({
+  items: {} as Record<string, CloudPresence>,
   handlers: new Map<string, (payload: any) => void>(),
   invoke: vi.fn(),
   publish: vi.fn(),
@@ -26,7 +28,7 @@ vi.mock("@/lib/native-sip", () => ({
 vi.mock("@/lib/shift-recovery", () => ({ recoverShiftCount: mock.recover, saveShiftCount: mock.save, withShiftDeadline: async (operation: Promise<unknown>) => operation, createShiftTransfer: vi.fn(async () => "7462"), claimShiftTransfer: vi.fn(async () => 27) }));
 vi.mock("@/lib/cloud-presence", () => ({
   publishOperatorPresence: mock.publish,
-  useCloudPresenceMonitor: () => ({ items: {}, live: false }),
+  useCloudPresenceMonitor: () => ({ items: mock.items, live: true }),
   useCloudPresencePublisher: vi.fn(),
 }));
 vi.mock("@/lib/team-board", () => ({ useTeamNotices: () => [], useTeamSettings: () => ({ messagingEnabled: true }) }));
@@ -48,6 +50,7 @@ const Page = Route.options.component as ComponentType;
 
 beforeEach(() => {
   vi.spyOn(Route, "useSearch").mockReturnValue({});
+  mock.items = {};
   mock.recover.mockResolvedValue(null);
   mock.save.mockResolvedValue(undefined);
   mock.invoke.mockImplementation(async (command: string) => command === "sip_unregister" ? true : command === "sip_audio_levels" ? { speaker: 0, mic: 0 } : undefined);
@@ -328,4 +331,18 @@ it("recusa identificação com números sem registrar o ramal", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Iniciar plantão" }));
   await screen.findByText(/Use somente seu nome/);
   expect(mock.invoke).not.toHaveBeenCalledWith("sip_register", expect.anything());
+});
+
+
+it("prioriza o nome atual nos dois avisos de fora da sala apesar do apelido antigo", async () => {
+  const now = Date.now();
+  mock.items = { "2100": { ext: "2100", name: "Matheus", state: "dnd", reason: "Alimentação", aa: true, activeCalls: 0, callsAnswered: 0, since: now - 60000, receivedAt: now } };
+  localStorage.setItem("stationAliases", JSON.stringify({ "2100": "Lider Kelvin" }));
+  await renderRegisteredStation();
+  expect(screen.getByText(/Fora da sala:/)).toHaveTextContent("Matheus");
+  expect(screen.queryByText(/Lider Kelvin/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "DND OFF" }));
+  const notice = await screen.findByRole("alert");
+  expect(notice).toHaveTextContent("Matheus já está fora da sala");
+  expect(notice).not.toHaveTextContent("Lider Kelvin");
 });

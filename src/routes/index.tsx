@@ -17,7 +17,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { Phone, PhoneOff, PhoneForwarded, LifeBuoy, Delete, Settings, Volume2, Mic, MicOff, Moon, Zap, ShieldCheck, PanelRightClose, PanelRightOpen, LogOut, Power, Plus, Pause, Play, Siren, Bell, Pin, History as HistoryIcon, ArrowDownLeft, ArrowUpRight, Search, X, KeyRound, ExternalLink, PictureInPicture2, Users, AlertTriangle } from "lucide-react";
 import { z } from "zod";
-import { APP_VERSION, parsePresence, settlePresence, DND_REASONS, EMERGENCY_CODE, SPY_LISTEN_CODE, classifyRingKind, formatSipFailure, formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, freshCloud, resolveStationPresence, resolveStationSince, cloudLivenessKey, mergeContactsWithCloud, classifyDialKey, isEditableElement, isPhysicalDndReason, isIntervalDndReason, intervalStatus, formatDndReasonStatus, findAwayOperators, buildShiftRanking, sanitizeDialPaste, matchCondoNotice, HISTORY_LIMIT, PIN_MAX_ATTEMPTS, isPinLocked, pinLockRemainingMs, recordPinFailure, resetPinGuard, type HistoryEntry, type PinGuardState, type Presence, type SipFailureInfo } from "@/lib/softphone";
+import { APP_VERSION, stationDisplayName, parsePresence, settlePresence, DND_REASONS, EMERGENCY_CODE, SPY_LISTEN_CODE, classifyRingKind, formatSipFailure, formatDuration, addHistory, connectHistory, finishHistory, historyNumber, filterHistory, isTrackablePeer, freshCloud, resolveStationPresence, resolveStationSince, cloudLivenessKey, mergeContactsWithCloud, classifyDialKey, isEditableElement, isPhysicalDndReason, isIntervalDndReason, intervalStatus, formatDndReasonStatus, findAwayOperators, buildShiftRanking, sanitizeDialPaste, matchCondoNotice, HISTORY_LIMIT, PIN_MAX_ATTEMPTS, isPinLocked, pinLockRemainingMs, recordPinFailure, resetPinGuard, type HistoryEntry, type PinGuardState, type Presence, type SipFailureInfo } from "@/lib/softphone";
 import { publishOperatorPresence, useCloudPresenceMonitor, useCloudPresencePublisher } from "@/lib/cloud-presence";
 import { verifyCentralPin, reportAaDisabled, reportSosCall, recordLastContact, useLastContact } from "@/lib/cloud-extras";
 import { acknowledgeInteraction, useOperatorInteractions, type OperatorInteraction } from "@/lib/interactions";
@@ -1338,7 +1338,7 @@ function Softphone() {
               <div className="phone-room-bar mt-1 flex shrink-0 items-center gap-1 rounded-lg border border-away/60 bg-away/15 px-2 py-0.5 text-[10px] font-medium text-away">
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-away" />
                 <span className="truncate tabular-nums">
-                  Fora da sala: <b>{stationAliases[awayOthers[0]!.ext] || awayOthers[0]!.name || awayOthers[0]!.ext}</b> · {awayOthers[0]!.reason} ({formatDuration(now - awayOthers[0]!.since)})
+                  Fora da sala: <b>{stationDisplayName(stationAliases[awayOthers[0]!.ext] || "", awayOthers[0]!.name, awayOthers[0]!.ext)}</b> · {awayOthers[0]!.reason} ({formatDuration(now - awayOthers[0]!.since)})
                 </span>
               </div>
             )}
@@ -1766,7 +1766,7 @@ function Softphone() {
               <div role="alert" className="flex items-start gap-2 rounded-xl border border-away/70 bg-away/15 p-2.5 text-xs text-away">
                 <AlertTriangle size={15} className="mt-0.5 shrink-0" />
                 <p className="leading-snug">
-                  <b>Atenção:</b> {stationAliases[awayOthers[0]!.ext] || awayOthers[0]!.name || awayOthers[0]!.ext} já está fora da sala ({awayOthers[0]!.reason} há {formatDuration(now - awayOthers[0]!.since)}). A regra permite apenas 1 operador fora por vez.
+                  <b>Atenção:</b> {stationDisplayName(stationAliases[awayOthers[0]!.ext] || "", awayOthers[0]!.name, awayOthers[0]!.ext)} já está fora da sala ({awayOthers[0]!.reason} há {formatDuration(now - awayOthers[0]!.since)}). A regra permite apenas 1 operador fora por vez.
                 </p>
               </div>
             )}
