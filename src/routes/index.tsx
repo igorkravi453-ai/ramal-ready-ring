@@ -96,6 +96,8 @@ function Softphone() {
   const [pinGuard, setPinGuard] = useState<PinGuardState>(resetPinGuard);
   const [log, setLog] = useState("");
   const [supervisor, setSupervisor] = useState(false);
+  // Keep the verified PIN only in this app session, never in browser storage.
+  const [supervisorPin, setSupervisorPin] = useState("");
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [stationOrder, setStationOrder] = useState<string[]>([]);
   const [stationAliases, setStationAliases] = useState<Record<string, string>>({});
@@ -656,12 +658,12 @@ function Softphone() {
   const senderName = operatorDisplayName || "Supervisão";
   const spyActive = calls.some((c) => c.state === "active" && historyNumber(c.peer) === SPY_LISTEN_CODE);
   const monRef = useRef<MonitorState>({ contacts: mergedContacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, aa: mergedAa, activeCalls: mergedActiveCalls, callsAnswered: mergedCallsAnswered, stationOrder, stationAliases, cloudLive: false, senderExt: ownExt, senderName, registered: false, spyActive: false, semaforo, onTop });
-  monRef.current = { contacts: mergedContacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, aa: mergedAa, activeCalls: mergedActiveCalls, callsAnswered: mergedCallsAnswered, stationOrder, stationAliases, cloudLive: cloudMonitor.live, senderExt: ownExt, senderName, registered: reg === "registered", spyActive, semaforo, onTop };
+  monRef.current = { authorizedPin: supervisor ? supervisorPin : "", contacts: mergedContacts, pres: mergedPres, presSince: mergedSince, dndReasons: mergedReasons, aa: mergedAa, activeCalls: mergedActiveCalls, callsAnswered: mergedCallsAnswered, stationOrder, stationAliases, cloudLive: cloudMonitor.live, senderExt: ownExt, senderName, registered: reg === "registered", spyActive, semaforo, onTop };
   const dialRef = useRef<(ext: string) => void>(() => {});
   dialRef.current = (ext) => { if (reg === "registered" && calls.length < 4) call(ext); };
   // Republica também quando um heartbeat expira sem novo evento, para o cartão não ficar preso no último estado.
   const cloudLiveness = cloudLivenessKey(cloudMonitor.items, now);
-  useEffect(() => { if (native && supervisor) nEmit("monitor-state", monRef.current); }, [native, supervisor, contacts, stationOrder, stationAliases, pres, presSince, reg, spyActive, semaforo, onTop, cloudMonitor.items, cloudMonitor.live, cloudLiveness, dnd, dndReason, autoAnswer, offDuty, operatorDisplayName, callsAnswered]);
+  useEffect(() => { if (native && supervisor) nEmit("monitor-state", monRef.current); }, [native, supervisor, supervisorPin, contacts, stationOrder, stationAliases, pres, presSince, reg, spyActive, semaforo, onTop, cloudMonitor.items, cloudMonitor.live, cloudLiveness, dnd, dndReason, autoAnswer, offDuty, operatorDisplayName, callsAnswered]);
 
   // Janela flutuante independente de chamadas (quando Modo chamada única está desmarcado).
   const operatorPanelState: OperatorPanelState = { ownExt, ownName: operatorDisplayName || ownExt, cloudItems: cloudMonitor.items, aliases: stationAliases, messagingEnabled, lastContact, activePeer: lastContactPeer, now, canCall: reg === "registered" && calls.length < 4, shiftToken: recoveryToken.current };
@@ -1214,7 +1216,7 @@ function Softphone() {
     if (pinFor === "aa") {
       setAutoAnswer(false);
       if (ownExt) void reportAaDisabled(ownExt, operatorDisplayName || ownExt);
-    } else setShowCfg(true);
+    } else { setSupervisorPin(res.offlineFallback ? "" : pin); setShowCfg(true); }
     setPinFor(null);
   }
   function saveContacts(list: Contact[]) { setContacts(list); localStorage.setItem("contacts", JSON.stringify(list)); }
@@ -1227,7 +1229,7 @@ function Softphone() {
       return next;
     });
   }
-  function setSup(on: boolean) { setSupervisor(on); localStorage.setItem("supervisor", on ? "1" : "0"); if (!on) closeMonitor(); }
+  function setSup(on: boolean) { setSupervisor(on); localStorage.setItem("supervisor", on ? "1" : "0"); if (!on) { setSupervisorPin(""); closeMonitor(); } }
   function changeOnTop(on: boolean) { setOnTopState(on); localStorage.setItem("onTop", on ? "1" : "0"); setOnTop(on); nEmit("monitor-state", { ...monRef.current, onTop: on }); }
   function changeSingleCallMode(on: boolean) { setSingleCallMode(on); localStorage.setItem("singleCallMode", on ? "1" : "0"); }
   function changeSemaforo(next: Semaforo) { setSemaforo(next); localStorage.setItem("semaforo", JSON.stringify(next)); }
@@ -1560,7 +1562,7 @@ function Softphone() {
             />
           )}
           {showPanel && (
-            <OpsPanel contacts={mergedContacts} pres={mergedPres} presSince={mergedSince} dndReasons={mergedReasons} aa={mergedAa} activeCalls={mergedActiveCalls} callsAnswered={mergedCallsAnswered} stationOrder={stationOrder} stationAliases={stationAliases} cloudLive={cloudMonitor.live} senderExt={ownExt} senderName={senderName} now={now} semaforo={semaforo} registered={reg === "registered"} spyActive={spyActive}
+            <OpsPanel authorizedPin={supervisorPin} contacts={mergedContacts} pres={mergedPres} presSince={mergedSince} dndReasons={mergedReasons} aa={mergedAa} activeCalls={mergedActiveCalls} callsAnswered={mergedCallsAnswered} stationOrder={stationOrder} stationAliases={stationAliases} cloudLive={cloudMonitor.live} senderExt={ownExt} senderName={senderName} now={now} semaforo={semaforo} registered={reg === "registered"} spyActive={spyActive}
               onCall={(ext) => dialRef.current(ext)} onSpyNext={() => { keyTone("*", volume); sendCallDigit("*"); }} onAdd={() => setNewC(true)} onRemove={(id) => saveContacts(contacts.filter((c) => c.id !== id))} onOrderChange={saveStationOrder} onRename={saveStationAlias} />
           )}
         </div>

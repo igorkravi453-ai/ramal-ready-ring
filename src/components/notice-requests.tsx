@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { listNoticeRequests, reviewNoticeRequest, submitNoticeRequest, type NoticeRequest } from "@/lib/notice-requests";
-import { verifyCentralPin } from "@/lib/cloud-extras";
 
 export function NoticeRequestForm({ token }: { token: string | null }) {
   const [message, setMessage] = useState(""); const [condo, setCondo] = useState(""); const [busy, setBusy] = useState(false); const [feedback, setFeedback] = useState(""); const [items, setItems] = useState<NoticeRequest[]>([]);
@@ -33,25 +32,23 @@ export function NoticeRequestForm({ token }: { token: string | null }) {
   </section>;
 }
 
-export function NoticeRequestReview() {
-  const [pin, setPin] = useState(""); const [authorizedPin, setAuthorizedPin] = useState(""); const [items, setItems] = useState<NoticeRequest[]>([]); const [busy, setBusy] = useState(false); const [err, setErr] = useState(""); const [hours, setHours] = useState(8);
+export function NoticeRequestReview({ authorizedPin = "" }: { authorizedPin?: string }) {
+  const [items, setItems] = useState<NoticeRequest[]>([]); const [busy, setBusy] = useState(false); const [err, setErr] = useState(""); const [hours, setHours] = useState(8);
   useEffect(() => {
+    setItems([]); setErr("");
     if (!authorizedPin) return;
     let active = true; const load = () => { void listNoticeRequests(authorizedPin).then((rows) => { if (active) setItems(rows); }).catch(() => { if (active) setErr("Falha ao atualizar solicitações."); }); };
     load(); const timer = window.setInterval(load, 20000); return () => { active = false; window.clearInterval(timer); };
   }, [authorizedPin]);
   const pending = items.filter((item) => item.status === "pending");
   async function review(id: string, approve: boolean) {
-    if (busy) return; setBusy(true); setErr("");
-    try { const ok = await reviewNoticeRequest(id, authorizedPin, approve, hours); if (!ok) setErr("Não foi possível analisar. Confira o PIN ou se já foi analisado."); setItems(await listNoticeRequests(authorizedPin)); }
+    if (busy || !authorizedPin) return; setBusy(true); setErr("");
+    try { const ok = await reviewNoticeRequest(id, authorizedPin, approve, hours); if (!ok) setErr("Não foi possível analisar. Reabra as configurações para renovar a autorização ou confira se já foi analisado."); setItems(await listNoticeRequests(authorizedPin)); }
     catch { setErr("Falha de conexão. Tente novamente."); } finally { setBusy(false); }
   }
   return <section className="space-y-2 rounded-xl border border-primary/25 p-2">
     <p className="text-[11px] font-semibold text-primary">Solicitações dos operadores {authorizedPin && `(${pending.length})`}</p>
-    {!authorizedPin ? <form className="flex gap-1" onSubmit={async (e) => {
-      e.preventDefault(); if (busy) return; setBusy(true); setErr("");
-      try { const check = await verifyCentralPin(pin); if (check.ok && !check.offlineFallback) { setAuthorizedPin(pin); setPin(""); } else setErr("Confira o PIN e a conexão para consultar."); } finally { setBusy(false); }
-    }}><input aria-label="PIN para analisar solicitações" type="password" value={pin} maxLength={8} onChange={(e) => setPin(e.target.value)} placeholder="PIN da supervisão" className="min-w-0 flex-1 rounded border border-input bg-secondary px-2 py-1 text-xs" /><button disabled={busy || !pin} className="rounded bg-primary px-2 text-xs text-primary-foreground">Consultar</button></form> : <>
+    {!authorizedPin ? <p role="status" className="text-[10px] text-muted-foreground">Abra as configurações do Softphone para renovar o acesso da supervisão. O mural usará essa autorização automaticamente.</p> : <>
       <label className="flex items-center gap-2 text-[10px]">Duração após aprovação<select aria-label="Duração do aviso aprovado" value={hours} onChange={(e) => setHours(Number(e.target.value))} className="rounded border border-input bg-secondary"><option value={2}>2 horas</option><option value={8}>8 horas</option><option value={24}>24 horas</option></select></label>
       {pending.length === 0 && <p className="text-[10px] text-muted-foreground">Nenhuma solicitação pendente.</p>}
       <ul className="max-h-40 space-y-2 overflow-y-auto">{pending.map((item) => <li key={item.id} className="rounded-lg bg-secondary p-2 text-xs"><p className="font-semibold">{item.operator_name} ({item.operator_ext}){item.condo_id && ` · Cond. ${item.condo_id}`}</p><p className="text-[9px] text-muted-foreground">{new Date(item.created_at).toLocaleString("pt-BR")}</p><p className="my-1 break-words">{item.message}</p><div className="flex gap-2"><button disabled={busy} onClick={() => void review(item.id, true)} className="rounded bg-success px-2 py-1 text-success-foreground">Aprovar</button><button disabled={busy} onClick={() => void review(item.id, false)} className="rounded bg-destructive/15 px-2 py-1 text-destructive">Recusar</button></div></li>)}</ul>

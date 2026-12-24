@@ -396,12 +396,14 @@ export function MuralDrawerPanel({
 
 /** Modal da gerência para publicar e gerenciar avisos no mural (com ID opcional de condomínio). */
 export function NoticeBoardModal({
+  authorizedPin = "",
   notices,
   authorName,
   now,
   onClose,
 }: {
   notices: TeamNotice[];
+  authorizedPin?: string;
   authorName: string;
   now: number;
   onClose: () => void;
@@ -440,7 +442,7 @@ export function NoticeBoardModal({
           </button>
         </div>
 
-        <NoticeRequestReview />
+        <NoticeRequestReview authorizedPin={authorizedPin} />
         <form onSubmit={submit} className="space-y-2 rounded-xl border border-border bg-secondary/30 p-3">
           <div className="grid grid-cols-2 gap-2">
             <label className="block text-[11px] text-muted-foreground">

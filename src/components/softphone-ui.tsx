@@ -17,6 +17,7 @@ export type Contact = AuditContact;
 export type Semaforo = { on: boolean; green: number; yellow: number };
 export const DEFAULT_SEMAFORO: Semaforo = { on: false, green: 5, yellow: 10 };
 export type MonitorState = {
+  authorizedPin?: string;
   contacts: Contact[];
   pres: Record<string, Presence>;
   presSince: Record<string, number>;
@@ -61,8 +62,8 @@ export function presenceCounts(contacts: Contact[], pres: Record<string, Presenc
 
 function initials(n: string) { return n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?"; }
 
-export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, activeCalls = {}, callsAnswered = {}, stationOrder = [], stationAliases = {}, cloudLive = false, senderExt = "", senderName = "Supervisão", now, semaforo, onCall, onSpyNext, spyActive = false, onAdd, onRemove, onOrderChange, onRename, registered, fill }: {
-  contacts: Contact[]; pres: Record<string, Presence>; presSince: Record<string, number>; dndReasons?: Record<string, string>; aa?: Record<string, boolean>; activeCalls?: Record<string, number>; callsAnswered?: Record<string, number>; stationOrder?: string[]; stationAliases?: Record<string, string>; cloudLive?: boolean; senderExt?: string; senderName?: string; now: number; semaforo: Semaforo;
+export function OpsPanel({ authorizedPin = "", contacts, pres, presSince, dndReasons = {}, aa = {}, activeCalls = {}, callsAnswered = {}, stationOrder = [], stationAliases = {}, cloudLive = false, senderExt = "", senderName = "Supervisão", now, semaforo, onCall, onSpyNext, spyActive = false, onAdd, onRemove, onOrderChange, onRename, registered, fill }: {
+  authorizedPin?: string; contacts: Contact[]; pres: Record<string, Presence>; presSince: Record<string, number>; dndReasons?: Record<string, string>; aa?: Record<string, boolean>; activeCalls?: Record<string, number>; callsAnswered?: Record<string, number>; stationOrder?: string[]; stationAliases?: Record<string, string>; cloudLive?: boolean; senderExt?: string; senderName?: string; now: number; semaforo: Semaforo;
   onCall: (ext: string) => void; onSpyNext?: () => void; spyActive?: boolean; onAdd: () => void; onRemove: (id: string) => void; onOrderChange?: (order: string[]) => void; onRename?: (ext: string, alias: string) => void; registered: boolean; fill?: boolean;
 }) {
   const [interactTarget, setInteractTarget] = useState<Contact | null>(null);
@@ -479,7 +480,7 @@ export function OpsPanel({ contacts, pres, presSince, dndReasons = {}, aa = {}, 
         </div>
       )}
       {showPinModal && <CentralPinModal onClose={() => setShowPinModal(false)} />}
-      {showNoticeModal && <NoticeBoardModal notices={teamNotices} authorName={senderName} now={now} onClose={() => setShowNoticeModal(false)} />}
+      {showNoticeModal && <NoticeBoardModal authorizedPin={authorizedPin} notices={teamNotices} authorName={senderName} now={now} onClose={() => setShowNoticeModal(false)} />}
       {showFeedback && <FeedbackInboxModal onClose={() => setShowFeedback(false)} onChanged={() => void stationFeedback.refresh()} />}
       {interactTarget && (
         <InteractionModal
@@ -584,7 +585,7 @@ export function MonitorView() {
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-background">
       <TitleBar title="Monitoramento de operadores" />
-      <OpsPanel fill contacts={contacts} pres={st?.pres || {}} presSince={st?.presSince || {}} dndReasons={st?.dndReasons || {}} aa={st?.aa || {}} activeCalls={st?.activeCalls || {}} callsAnswered={st?.callsAnswered || {}} stationOrder={st?.stationOrder || []} stationAliases={st?.stationAliases || {}} cloudLive={!!st?.cloudLive} senderExt={st?.senderExt || ""} senderName={st?.senderName || "Supervisão"} now={now} semaforo={st?.semaforo || DEFAULT_SEMAFORO} registered={!!st?.registered} spyActive={!!st?.spyActive}
+      <OpsPanel fill authorizedPin={st?.authorizedPin || ""} contacts={contacts} pres={st?.pres || {}} presSince={st?.presSince || {}} dndReasons={st?.dndReasons || {}} aa={st?.aa || {}} activeCalls={st?.activeCalls || {}} callsAnswered={st?.callsAnswered || {}} stationOrder={st?.stationOrder || []} stationAliases={st?.stationAliases || {}} cloudLive={!!st?.cloudLive} senderExt={st?.senderExt || ""} senderName={st?.senderName || "Supervisão"} now={now} semaforo={st?.semaforo || DEFAULT_SEMAFORO} registered={!!st?.registered} spyActive={!!st?.spyActive}
         onCall={(ext) => nEmit("monitor-dial", ext)} onSpyNext={() => { void nEmit("monitor-dtmf", "*"); }} onAdd={() => setAdding(true)} onRemove={(id) => nEmit("monitor-contacts", contacts.filter((c) => !c.auto && c.id !== id))} onOrderChange={(ord) => { setSt((cur) => (cur ? { ...cur, stationOrder: ord } : cur)); void nEmit("monitor-order", ord); }} onRename={(ext, alias) => nEmit("monitor-rename", { ext, alias })} />
       {adding && <ContactModal onClose={() => setAdding(false)} onAdd={(c) => { nEmit("monitor-contacts", [...contacts.filter((x) => !x.auto), c]); setAdding(false); }} />}
     </div>

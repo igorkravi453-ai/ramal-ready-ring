@@ -23,19 +23,25 @@ describe("aprovação de avisos", () => {
     expect(mock.submit).toHaveBeenCalledWith("shift-token", "180", request.message);
     expect(mock.review).not.toHaveBeenCalled();
   });
-  it("não permite aprovar sem PIN confirmado online", async () => {
-    mock.verify.mockResolvedValue({ ok: false });
+  it("não consulta nem aprova sem autorização e não pede PIN no mural", () => {
     render(<NoticeRequestReview />);
-    fireEvent.change(screen.getByLabelText("PIN para analisar solicitações"), { target: { value: "0000" } });
-    fireEvent.click(screen.getByRole("button", { name: "Consultar" }));
-    await screen.findByText("Confira o PIN e a conexão para consultar.");
+    expect(mock.list).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Aprovar" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("PIN para analisar solicitações")).not.toBeInTheDocument();
+  });
+  it("remove as solicitações ao perder a autorização da supervisão", async () => {
+    mock.list.mockResolvedValue([request]);
+    const view = render(<NoticeRequestReview authorizedPin="4321" />);
+    await screen.findByRole("button", { name: "Aprovar" });
+    view.rerender(<NoticeRequestReview authorizedPin="" />);
+    expect(screen.queryByRole("button", { name: "Aprovar" })).not.toBeInTheDocument();
+    expect(mock.review).not.toHaveBeenCalled();
   });
   it.each([true, false])("supervisão pode analisar a solicitação: aprovação=%s", async (approve) => {
     mock.list.mockResolvedValue([request]); mock.review.mockResolvedValue(true); mock.verify.mockResolvedValue({ ok: true });
-    render(<NoticeRequestReview />);
-    fireEvent.change(screen.getByLabelText("PIN para analisar solicitações"), { target: { value: "4321" } });
-    fireEvent.click(screen.getByRole("button", { name: "Consultar" }));
+    render(<NoticeRequestReview authorizedPin="4321" />);
+    await waitFor(() => expect(mock.list).toHaveBeenCalledWith("4321"));
+    expect(mock.verify).not.toHaveBeenCalled();
     fireEvent.click(await screen.findByRole("button", { name: approve ? "Aprovar" : "Recusar" }));
     await waitFor(() => expect(mock.review).toHaveBeenCalledWith("req1", "4321", approve, 8));
   });
